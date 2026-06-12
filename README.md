@@ -27,7 +27,7 @@ Flags
 -----
 
     -listen :9000   listen address
-    -data /data     directory to serve (unused until phase 2)
+    -data /data     directory to serve
 
 
 Development

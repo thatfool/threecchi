@@ -116,6 +116,42 @@ func TestSDKListObjectsV1Delimiter(t *testing.T) {
 	}
 }
 
+func TestSDKRangeGet(t *testing.T) {
+	client := sdkClient(t)
+	out, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("hello.txt"),
+		Range:  aws.String("bytes=0-4"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Body.Close()
+	body, _ := io.ReadAll(out.Body)
+	if string(body) != "hello" {
+		t.Errorf("body = %q, want hello", body)
+	}
+	if out.ContentRange == nil || *out.ContentRange != "bytes 0-4/12" {
+		t.Errorf("ContentRange = %v", out.ContentRange)
+	}
+}
+
+func TestSDKHeadBucket(t *testing.T) {
+	client := sdkClient(t)
+	if _, err := client.HeadBucket(t.Context(), &s3.HeadBucketInput{
+		Bucket: aws.String("test-bucket"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.HeadBucket(t.Context(), &s3.HeadBucketInput{
+		Bucket: aws.String("absent-bucket"),
+	})
+	var notFound *types.NotFound
+	if !errors.As(err, &notFound) {
+		t.Errorf("HeadBucket error = %v, want NotFound", err)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()

@@ -3,12 +3,10 @@ package main
 import (
 	"crypto/rand"
 	"encoding/xml"
-	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -40,9 +38,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.notImplemented(w, r)
 		}
 	case key == "":
-		if r.Method == http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
 			s.listObjects(w, r, bucket)
-		} else {
+		case http.MethodHead:
+			s.headBucket(w, r, bucket)
+		default:
 			s.notImplemented(w, r)
 		}
 	default:
@@ -98,12 +99,27 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.FormatInt(fi.Size(), 10))
-	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodGet {
-		io.Copy(w, f)
+	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416.
+	// ETag conditionals activate in phase 4c when the ETag header is set.
+	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+const bucketRegion = "us-east-1"
+
+func (s *server) headBucket(w http.ResponseWriter, r *http.Request, bucket string) {
+	if !validBucketName(bucket) {
+		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
+		return
 	}
+	if !s.guardQuery(w, r, nil) {
+		return
+	}
+	if fi, err := os.Stat(filepath.Join(s.data, bucket)); err != nil || !fi.IsDir() {
+		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
+		return
+	}
+	w.Header().Set("X-Amz-Bucket-Region", bucketRegion)
+	w.WriteHeader(http.StatusOK)
 }
 
 // guardQuery rejects requests carrying query parameters we do not implement,
