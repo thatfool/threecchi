@@ -90,6 +90,7 @@ func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 		s.error(w, r, http.StatusConflict, "KeyConflict", "a parent of the key is an existing object")
 		return
 	}
+	s.st.invalidate(bucket, key)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -152,6 +153,7 @@ func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store object")
 		return false
 	}
+	s.st.invalidate(bucket, key)
 	return true
 }
 
@@ -182,6 +184,7 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		if fi, err := os.Stat(path); err == nil && fi.IsDir() && os.Remove(path) == nil {
 			pruneEmptyParents(path, bucketDir)
 		}
+		s.st.invalidate(bucket, key)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -191,6 +194,7 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 			return
 		}
 		pruneEmptyParents(path, bucketDir)
+		s.st.invalidate(bucket, key)
 	}
 	// deleting a missing key is a success, matching S3
 	w.WriteHeader(http.StatusNoContent)

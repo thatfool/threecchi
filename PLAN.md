@@ -61,6 +61,7 @@ Future Ideas
         - Deleting arbitrary versions (possible manually with interactive rebase)
         - Expiring old versions (possible manually with rebase)
     - Needs thought about how to implement support for cloning over http
+- Crash safety
 
 
 Stack

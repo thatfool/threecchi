@@ -22,10 +22,19 @@ func main() {
 		log.Fatalf("%s is not a directory", *data)
 	}
 
+	st, err := openStore(*data)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.reconcile(); err != nil {
+		log.Fatal(err)
+	}
+
 	log.Printf("threecchi: serving %s on %s", *data, *listen)
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           newServer(*data),
+		Handler:           newServer(*data, st),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())

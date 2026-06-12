@@ -22,7 +22,17 @@ func testServer(t *testing.T) (*server, string) {
 	if err := os.WriteFile(filepath.Join(dir, "test-bucket", "sub", "nested.bin"), []byte{1, 2, 3}, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return newServer(dir), dir
+	return newServerForTest(t, dir), dir
+}
+
+func newServerForTest(t *testing.T, dir string) *server {
+	t.Helper()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return newServer(dir, st)
 }
 
 func doRequest(t *testing.T, s *server, method, target string) *httptest.ResponseRecorder {

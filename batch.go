@@ -86,6 +86,7 @@ func (s *server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket st
 			if fi, err := os.Stat(path); err == nil && fi.IsDir() && os.Remove(path) == nil {
 				pruneEmptyParents(path, bucketDir)
 			}
+			s.st.invalidate(bucket, o.Key)
 			if !req.Quiet {
 				res.Deleted = append(res.Deleted, deletedEntry{Key: o.Key})
 			}
@@ -99,6 +100,7 @@ func (s *server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket st
 				continue
 			}
 			pruneEmptyParents(path, bucketDir)
+			s.st.invalidate(bucket, o.Key)
 		}
 		// missing keys still count as deleted, matching S3
 		if !req.Quiet {

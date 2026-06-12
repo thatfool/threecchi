@@ -1,0 +1,130 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func statFor(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+func TestStoreLookupFreshness(t *testing.T) {
+	s, dir := testServer(t)
+	path := filepath.Join(dir, "test-bucket", "hello.txt")
+	fi := statFor(t, path)
+
+	s.st.upsert("test-bucket", "hello.txt", fi, objectMeta{etag: `"abc"`, contentType: "text/x-custom"})
+
+	m, ok := s.st.lookup("test-bucket", "hello.txt", fi)
+	if !ok || m.etag != `"abc"` || m.contentType != "text/x-custom" {
+		t.Fatalf("lookup = %+v, %v", m, ok)
+	}
+
+	// stale after the file changes (size differs)
+	if err := os.WriteFile(path, []byte("changed content here"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.st.lookup("test-bucket", "hello.txt", statFor(t, path)); ok {
+		t.Error("lookup returned stale metadata after size change")
+	}
+
+	// stale after only the mtime changes
+	fi = statFor(t, path)
+	s.st.upsert("test-bucket", "hello.txt", fi, objectMeta{etag: `"def"`})
+	later := fi.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.st.lookup("test-bucket", "hello.txt", statFor(t, path)); ok {
+		t.Error("lookup returned stale metadata after mtime change")
+	}
+}
+
+func TestStoreReconcile(t *testing.T) {
+	s, dir := testServer(t)
+	helloFi := statFor(t, filepath.Join(dir, "test-bucket", "hello.txt"))
+
+	s.st.upsert("test-bucket", "hello.txt", helloFi, objectMeta{etag: `"keep"`})
+	s.st.upsert("test-bucket", "vanished.txt", helloFi, objectMeta{etag: `"gone"`})
+	// stale row: right key, wrong size
+	nestedFi := statFor(t, filepath.Join(dir, "test-bucket", "sub", "nested.bin"))
+	s.st.upsert("test-bucket", "hello2.txt", nestedFi, objectMeta{etag: `"stale"`})
+
+	// marker row for an existing dir survives, missing dir does not
+	s.st.upsert("test-bucket", "sub/", nestedFi, objectMeta{contentType: "application/x-directory"})
+	s.st.upsert("test-bucket", "ghost-dir/", nestedFi, objectMeta{})
+
+	// crash leftovers in tmp get swept
+	tmpDir := filepath.Join(dir, ".threecchi", "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "put-orphan"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.st.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := s.st.lookup("test-bucket", "hello.txt", helloFi); !ok {
+		t.Error("fresh row pruned by reconcile")
+	}
+	for _, key := range []string{"vanished.txt", "hello2.txt", "ghost-dir/"} {
+		var n int
+		if err := s.st.db.QueryRow(`SELECT COUNT(*) FROM objects WHERE bucket=? AND key=?`, "test-bucket", key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("row %q survived reconcile", key)
+		}
+	}
+	var n int
+	if err := s.st.db.QueryRow(`SELECT COUNT(*) FROM objects WHERE key='sub/'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Error("marker row for existing dir pruned")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "put-orphan")); !os.IsNotExist(err) {
+		t.Error("tmp orphan survived reconcile")
+	}
+}
+
+func TestWritePathsInvalidate(t *testing.T) {
+	s, dir := testServer(t)
+	path := filepath.Join(dir, "test-bucket", "hello.txt")
+	plant := func() {
+		s.st.upsert("test-bucket", "hello.txt", statFor(t, path), objectMeta{etag: `"x"`})
+	}
+	gone := func(what string) {
+		t.Helper()
+		var n int
+		if err := s.st.db.QueryRow(`SELECT COUNT(*) FROM objects WHERE key='hello.txt'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("row survived %s", what)
+		}
+	}
+
+	plant()
+	if rec := doPut(t, s, "/test-bucket/hello.txt", "new content", nil); rec.Code != 200 {
+		t.Fatal("overwrite failed")
+	}
+	gone("overwrite")
+
+	plant()
+	if rec := doRequest(t, s, "DELETE", "/test-bucket/hello.txt"); rec.Code != 204 {
+		t.Fatal("delete failed")
+	}
+	gone("delete")
+}

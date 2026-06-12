@@ -34,7 +34,7 @@ func listingServer(t *testing.T) *server {
 			t.Fatal(err)
 		}
 	}
-	return newServer(dir)
+	return newServerForTest(t, dir)
 }
 
 func listV2(t *testing.T, s *server, params url.Values) listBucketResultV2 {

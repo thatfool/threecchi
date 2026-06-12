@@ -13,13 +13,14 @@ import (
 
 type server struct {
 	data string
+	st   *store
 	// writeMu serializes write commits so conditional checks and
 	// renames/removes happen atomically.
 	writeMu sync.Mutex
 }
 
-func newServer(data string) *server {
-	return &server{data: data}
+func newServer(data string, st *store) *server {
+	return &server{data: data, st: st}
 }
 
 type apiError struct {
