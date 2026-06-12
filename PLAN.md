@@ -154,6 +154,14 @@ Version 0.3.0 Katachi:
    8b. opentofu also works and passes
    8c. rclone works and passes
    8d. boto3 work and passes
+   
+   Convention for client failures on unimplemented subresources: our 501s
+   name the offending query parameter. If a target client probes a config
+   subresource (?policy, ?cors, ?website, ?tagging, ?lifecycle,
+   ?encryption), prefer the truthful S3 "absence" response over 501 — the
+   specific error code (NoSuchBucketPolicy, NoSuchTagSet, ...) or an empty
+   config XML — since client code paths treat "no config" as fine but may
+   treat 501 as fatal. Five lines each, implement on demand only.
 
 
 When we start working on "not really necessary, but cool" features (see Future Ideas)

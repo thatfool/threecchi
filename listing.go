@@ -119,15 +119,10 @@ var listQueryParams = map[string]bool{
 }
 
 func (s *server) listObjects(w http.ResponseWriter, r *http.Request, bucket string) {
-	if !validBucketName(bucket) {
-		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
-		return
-	}
 	if !s.guardQuery(w, r, listQueryParams) {
 		return
 	}
-	if fi, err := os.Stat(filepath.Join(s.data, bucket)); err != nil || !fi.IsDir() {
-		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
+	if !s.bucketExists(w, r, bucket) {
 		return
 	}
 

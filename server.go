@@ -40,7 +40,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case key == "":
 		switch r.Method {
 		case http.MethodGet:
-			s.listObjects(w, r, bucket)
+			s.bucketGet(w, r, bucket)
 		case http.MethodHead:
 			s.headBucket(w, r, bucket)
 		default:
@@ -61,19 +61,14 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 }
 
 func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
-	if !validBucketName(bucket) {
-		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
+	if !s.guardQuery(w, r, nil) {
 		return
 	}
-	if !s.guardQuery(w, r, nil) {
+	if !s.bucketExists(w, r, bucket) {
 		return
 	}
 	if !safeKey(strings.TrimSuffix(key, "/")) {
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "threecchi does not support this object key")
-		return
-	}
-	if fi, err := os.Stat(filepath.Join(s.data, bucket)); err != nil || !fi.IsDir() {
-		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
 		return
 	}
 	if strings.HasSuffix(key, "/") {
@@ -106,20 +101,76 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 
 const bucketRegion = "us-east-1"
 
-func (s *server) headBucket(w http.ResponseWriter, r *http.Request, bucket string) {
+// bucketExists validates the name and checks the directory, writing the
+// appropriate error response if either fails.
+func (s *server) bucketExists(w http.ResponseWriter, r *http.Request, bucket string) bool {
 	if !validBucketName(bucket) {
 		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
-		return
-	}
-	if !s.guardQuery(w, r, nil) {
-		return
+		return false
 	}
 	if fi, err := os.Stat(filepath.Join(s.data, bucket)); err != nil || !fi.IsDir() {
 		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
+		return false
+	}
+	return true
+}
+
+func (s *server) bucketGet(w http.ResponseWriter, r *http.Request, bucket string) {
+	q := r.URL.Query()
+	switch {
+	case q.Has("location"):
+		s.getBucketLocation(w, r, bucket)
+	case q.Has("versioning"):
+		s.getBucketVersioning(w, r, bucket)
+	default:
+		s.listObjects(w, r, bucket)
+	}
+}
+
+func (s *server) headBucket(w http.ResponseWriter, r *http.Request, bucket string) {
+	if !s.guardQuery(w, r, nil) {
+		return
+	}
+	if !s.bucketExists(w, r, bucket) {
 		return
 	}
 	w.Header().Set("X-Amz-Bucket-Region", bucketRegion)
 	w.WriteHeader(http.StatusOK)
+}
+
+type locationConstraint struct {
+	XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ LocationConstraint"`
+	Value   string   `xml:",chardata"`
+}
+
+type versioningConfiguration struct {
+	XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ VersioningConfiguration"`
+}
+
+func (s *server) getBucketLocation(w http.ResponseWriter, r *http.Request, bucket string) {
+	if !s.guardQuery(w, r, map[string]bool{"location": true}) {
+		return
+	}
+	if !s.bucketExists(w, r, bucket) {
+		return
+	}
+	// S3 quirk: us-east-1 is reported as an empty LocationConstraint
+	var lc locationConstraint
+	if bucketRegion != "us-east-1" {
+		lc.Value = bucketRegion
+	}
+	s.xml(w, lc)
+}
+
+func (s *server) getBucketVersioning(w http.ResponseWriter, r *http.Request, bucket string) {
+	if !s.guardQuery(w, r, map[string]bool{"versioning": true}) {
+		return
+	}
+	if !s.bucketExists(w, r, bucket) {
+		return
+	}
+	// no Status element: versioning has never been enabled
+	s.xml(w, versioningConfiguration{})
 }
 
 // guardQuery rejects requests carrying query parameters we do not implement,

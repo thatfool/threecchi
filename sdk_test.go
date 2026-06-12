@@ -152,6 +152,30 @@ func TestSDKHeadBucket(t *testing.T) {
 	}
 }
 
+func TestSDKBucketLocationAndVersioning(t *testing.T) {
+	client := sdkClient(t)
+
+	loc, err := client.GetBucketLocation(t.Context(), &s3.GetBucketLocationInput{
+		Bucket: aws.String("test-bucket"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.LocationConstraint != "" {
+		t.Errorf("LocationConstraint = %q, want empty (us-east-1)", loc.LocationConstraint)
+	}
+
+	ver, err := client.GetBucketVersioning(t.Context(), &s3.GetBucketVersioningInput{
+		Bucket: aws.String("test-bucket"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver.Status != "" {
+		t.Errorf("versioning Status = %q, want empty", ver.Status)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()
