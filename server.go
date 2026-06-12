@@ -90,7 +90,7 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		return
 	}
 	if strings.HasSuffix(key, "/") {
-		s.error(w, r, http.StatusNotFound, "NoSuchKey", "the specified key does not exist")
+		s.getDirectoryMarker(w, r, bucket, key)
 		return
 	}
 
@@ -115,6 +115,21 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416.
 	// ETag conditionals activate in phase 4c when the ETag header is set.
 	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// getDirectoryMarker serves "key/" for any existing directory: an empty
+// body with the conventional directory content type.
+func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	path := filepath.Join(s.data, bucket, filepath.FromSlash(strings.TrimSuffix(key, "/")))
+	fi, err := os.Stat(path)
+	if err != nil || !fi.IsDir() {
+		s.error(w, r, http.StatusNotFound, "NoSuchKey", "the specified key does not exist")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-directory")
+	w.Header().Set("Content-Length", "0")
+	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
+	w.WriteHeader(http.StatusOK)
 }
 
 const bucketRegion = "us-east-1"

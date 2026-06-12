@@ -124,7 +124,7 @@ func TestPutRejections(t *testing.T) {
 	}{
 		{"missing bucket", "/absent-bucket/key", nil, 404, "NoSuchBucket"},
 		{"traversal key", "/test-bucket/../x", nil, 400, "InvalidArgument"},
-		{"directory marker", "/test-bucket/folder/", nil, 501, "NotImplemented"},
+		{"marker with body", "/test-bucket/folder/", nil, 400, "InvalidArgument"},
 		{"aws-chunked", "/test-bucket/k", map[string]string{"Content-Encoding": "aws-chunked"}, 501, "NotImplemented"},
 		{"streaming sha", "/test-bucket/k", map[string]string{"X-Amz-Content-Sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}, 501, "NotImplemented"},
 		{"user metadata", "/test-bucket/k", map[string]string{"X-Amz-Meta-Team": "x"}, 501, "NotImplemented"},

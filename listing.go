@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -79,8 +80,9 @@ type listBucketResultV2 struct {
 }
 
 type objectEntry struct {
-	key string
-	fi  fs.FileInfo
+	key  string
+	size int64
+	mod  time.Time
 }
 
 type listItem struct {
@@ -227,8 +229,8 @@ func (s *server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 		}
 		obj := xmlObject{
 			Key:          enc(it.obj.key),
-			LastModified: it.obj.fi.ModTime().UTC().Format(s3TimeFormat),
-			Size:         it.obj.fi.Size(),
+			LastModified: it.obj.mod.UTC().Format(s3TimeFormat),
+			Size:         it.obj.size,
 			StorageClass: "STANDARD",
 		}
 		if !v2 || q.Get("fetch-owner") == "true" {
@@ -288,8 +290,18 @@ func walkBucket(root, prefix string) ([]objectEntry, error) {
 		}
 		key := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if dirKey := key + "/"; !strings.HasPrefix(dirKey, prefix) && !strings.HasPrefix(prefix, dirKey) {
+			dirKey := key + "/"
+			if !strings.HasPrefix(dirKey, prefix) && !strings.HasPrefix(prefix, dirKey) {
 				return fs.SkipDir
+			}
+			// empty directories are directory markers (3e); non-empty
+			// ones are represented by their children
+			if strings.HasPrefix(dirKey, prefix) {
+				if entries, rerr := os.ReadDir(path); rerr == nil && len(entries) == 0 {
+					if fi, ierr := d.Info(); ierr == nil {
+						out = append(out, objectEntry{key: dirKey, mod: fi.ModTime()})
+					}
+				}
 			}
 			return nil
 		}
@@ -300,7 +312,7 @@ func walkBucket(root, prefix string) ([]objectEntry, error) {
 		if err != nil {
 			return nil // file vanished mid-walk
 		}
-		out = append(out, objectEntry{key: key, fi: fi})
+		out = append(out, objectEntry{key: key, size: fi.Size(), mod: fi.ModTime()})
 		return nil
 	})
 	slices.SortFunc(out, func(a, b objectEntry) int { return strings.Compare(a.key, b.key) })

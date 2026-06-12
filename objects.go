@@ -15,11 +15,7 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	if !s.bucketExists(w, r, bucket) {
 		return
 	}
-	if strings.HasSuffix(key, "/") {
-		s.notImplemented(w, r) // directory markers come in phase 3e
-		return
-	}
-	if !safeKey(key) {
+	if !safeKey(strings.TrimSuffix(key, "/")) {
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "threecchi does not support this object key")
 		return
 	}
@@ -46,6 +42,11 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		}
 	}
 
+	if strings.HasSuffix(key, "/") {
+		s.putDirectoryMarker(w, r, bucket, key, ifNoneMatch, ifMatch)
+		return
+	}
+
 	tmp, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
 	if !ok {
 		return
@@ -53,6 +54,40 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	defer os.Remove(tmp) // no-op after successful rename
 
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch) {
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// putDirectoryMarker maps "key/" onto a directory. The body must be empty:
+// a filesystem directory cannot hold object content.
+func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, bucket, key, ifNoneMatch, ifMatch string) {
+	var probe [1]byte
+	if n, _ := r.Body.Read(probe[:]); n > 0 {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "directory markers must have an empty body")
+		return
+	}
+	path := filepath.Join(s.data, bucket, filepath.FromSlash(strings.TrimSuffix(key, "/")))
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	fi, statErr := os.Stat(path)
+	if statErr == nil && !fi.IsDir() {
+		s.error(w, r, http.StatusConflict, "KeyConflict", "the key maps to an existing object")
+		return
+	}
+	exists := statErr == nil
+	if ifNoneMatch == "*" && exists {
+		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object already exists")
+		return
+	}
+	if ifMatch == "*" && !exists {
+		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object does not exist")
+		return
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		s.error(w, r, http.StatusConflict, "KeyConflict", "a parent of the key is an existing object")
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -141,6 +176,15 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 
 	bucketDir := filepath.Join(s.data, bucket)
 	path := filepath.Join(bucketDir, filepath.FromSlash(key))
+	if strings.HasSuffix(key, "/") {
+		// marker delete: remove the directory only when empty; children
+		// otherwise keep representing the folder
+		if fi, err := os.Stat(path); err == nil && fi.IsDir() && os.Remove(path) == nil {
+			pruneEmptyParents(path, bucketDir)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 		if err := os.Remove(path); err != nil {
 			s.error(w, r, http.StatusInternalServerError, "InternalError", "could not delete object")

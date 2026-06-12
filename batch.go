@@ -82,6 +82,15 @@ func (s *server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket st
 			continue
 		}
 		path := filepath.Join(bucketDir, filepath.FromSlash(o.Key))
+		if strings.HasSuffix(o.Key, "/") {
+			if fi, err := os.Stat(path); err == nil && fi.IsDir() && os.Remove(path) == nil {
+				pruneEmptyParents(path, bucketDir)
+			}
+			if !req.Quiet {
+				res.Deleted = append(res.Deleted, deletedEntry{Key: o.Key})
+			}
+			continue
+		}
 		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 			if err := os.Remove(path); err != nil {
 				res.Errors = append(res.Errors, deleteErrorEntry{

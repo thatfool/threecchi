@@ -114,8 +114,8 @@ func TestGetObjectErrors(t *testing.T) {
 	}{
 		{"/no-such-bucket/key", 404, "NoSuchBucket"},
 		{"/test-bucket/no-such-key", 404, "NoSuchKey"},
-		{"/test-bucket/sub", 404, "NoSuchKey"},  // directory, not an object
-		{"/test-bucket/sub/", 404, "NoSuchKey"}, // directory marker, phase 3e
+		{"/test-bucket/sub", 404, "NoSuchKey"},     // directory, not an object
+		{"/test-bucket/absent/", 404, "NoSuchKey"}, // marker for a missing directory
 		{"/Test-Bucket/key", 400, "InvalidBucketName"},
 		{"/xy/key", 400, "InvalidBucketName"},
 	} {
