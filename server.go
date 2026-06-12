@@ -8,10 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 type server struct {
 	data string
+	// writeMu serializes write commits so conditional checks and
+	// renames/removes happen atomically.
+	writeMu sync.Mutex
 }
 
 func newServer(data string) *server {
@@ -55,6 +59,10 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		s.getObject(w, r, bucket, key)
+	case http.MethodPut:
+		s.putObject(w, r, bucket, key)
+	case http.MethodDelete:
+		s.deleteObject(w, r, bucket, key)
 	default:
 		s.notImplemented(w, r)
 	}

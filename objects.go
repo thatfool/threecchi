@@ -1,0 +1,136 @@
+package main
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if !s.guardQuery(w, r, nil) {
+		return
+	}
+	if !s.bucketExists(w, r, bucket) {
+		return
+	}
+	if strings.HasSuffix(key, "/") {
+		s.notImplemented(w, r) // directory markers come in phase 3e
+		return
+	}
+	if !safeKey(key) {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "threecchi does not support this object key")
+		return
+	}
+
+	ifNoneMatch := r.Header.Get("If-None-Match")
+	ifMatch := r.Header.Get("If-Match")
+	if ifNoneMatch != "" && ifNoneMatch != "*" {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "If-None-Match supports only *")
+		return
+	}
+	if ifMatch != "" && ifMatch != "*" {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "ETag-based If-Match is not implemented yet")
+		return
+	}
+	if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") ||
+		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "aws-chunked payloads are not implemented yet")
+		return
+	}
+	for h := range r.Header {
+		if strings.HasPrefix(strings.ToLower(h), "x-amz-meta-") {
+			s.error(w, r, http.StatusNotImplemented, "NotImplemented", "user metadata is not implemented yet")
+			return
+		}
+	}
+
+	tmpDir := filepath.Join(s.data, ".threecchi", "tmp")
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
+		return
+	}
+	tmp, err := os.CreateTemp(tmpDir, "put-*")
+	if err != nil {
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
+		return
+	}
+	defer os.Remove(tmp.Name()) // no-op after successful rename
+
+	_, err = io.Copy(tmp, r.Body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		s.error(w, r, http.StatusBadRequest, "IncompleteBody", "did not receive the full request body")
+		return
+	}
+
+	dst := filepath.Join(s.data, bucket, filepath.FromSlash(key))
+
+	// conditionals must be evaluated atomically with the rename
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	fi, statErr := os.Stat(dst)
+	exists := statErr == nil && fi.Mode().IsRegular()
+	if ifNoneMatch == "*" && exists {
+		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object already exists")
+		return
+	}
+	if ifMatch == "*" && !exists {
+		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object does not exist")
+		return
+	}
+	if statErr == nil && fi.IsDir() {
+		s.error(w, r, http.StatusConflict, "KeyConflict", "the key maps to an existing folder")
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		s.error(w, r, http.StatusConflict, "KeyConflict", "a parent of the key is an existing object")
+		return
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store object")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if !s.guardQuery(w, r, nil) {
+		return
+	}
+	if !s.bucketExists(w, r, bucket) {
+		return
+	}
+	if !safeKey(strings.TrimSuffix(key, "/")) {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "threecchi does not support this object key")
+		return
+	}
+	if r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "" {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "conditional delete is not implemented")
+		return
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	bucketDir := filepath.Join(s.data, bucket)
+	path := filepath.Join(bucketDir, filepath.FromSlash(key))
+	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
+		if err := os.Remove(path); err != nil {
+			s.error(w, r, http.StatusInternalServerError, "InternalError", "could not delete object")
+			return
+		}
+		// prune now-empty folders; Remove fails on non-empty dirs
+		for d := filepath.Dir(path); d != bucketDir; d = filepath.Dir(d) {
+			if os.Remove(d) != nil {
+				break
+			}
+		}
+	}
+	// deleting a missing key is a success, matching S3
+	w.WriteHeader(http.StatusNoContent)
+}

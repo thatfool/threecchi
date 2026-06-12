@@ -58,8 +58,6 @@ func TestUnimplementedOperations(t *testing.T) {
 		{"POST", "/"},
 		{"PUT", "/test-bucket"},
 		{"DELETE", "/test-bucket"},
-		{"PUT", "/test-bucket/hello.txt"},
-		{"DELETE", "/test-bucket/hello.txt"},
 		{"POST", "/test-bucket/hello.txt"},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {

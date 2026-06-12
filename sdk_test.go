@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 func sdkClient(t *testing.T) *s3.Client {
@@ -173,6 +175,60 @@ func TestSDKBucketLocationAndVersioning(t *testing.T) {
 	}
 	if ver.Status != "" {
 		t.Errorf("versioning Status = %q, want empty", ver.Status)
+	}
+}
+
+func TestSDKPutDelete(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+
+	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("written/by/sdk.txt"),
+		Body:   strings.NewReader("sdk payload"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("written/by/sdk.txt"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(out.Body)
+	out.Body.Close()
+	if string(body) != "sdk payload" {
+		t.Errorf("body = %q", body)
+	}
+
+	if _, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("written/by/sdk.txt"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSDKConditionalPut(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+	put := func() error {
+		_, err := client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      aws.String("test-bucket"),
+			Key:         aws.String("state.tflock"),
+			Body:        strings.NewReader("lock"),
+			IfNoneMatch: aws.String("*"),
+		})
+		return err
+	}
+	if err := put(); err != nil {
+		t.Fatal(err)
+	}
+	err := put()
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "PreconditionFailed" {
+		t.Errorf("second conditional put error = %v, want PreconditionFailed", err)
 	}
 }
 
