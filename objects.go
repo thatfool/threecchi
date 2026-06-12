@@ -92,6 +92,10 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		return
 	}
 	if err := os.Rename(tmp.Name(), dst); err != nil {
+		if _, serr := os.Stat(filepath.Join(s.data, bucket)); serr != nil {
+			s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
+			return
+		}
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store object")
 		return
 	}

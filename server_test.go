@@ -56,8 +56,7 @@ func TestUnimplementedOperations(t *testing.T) {
 	s, _ := testServer(t)
 	for _, tc := range []struct{ method, target string }{
 		{"POST", "/"},
-		{"PUT", "/test-bucket"},
-		{"DELETE", "/test-bucket"},
+		{"PUT", "/test-bucket?acl"},
 		{"POST", "/test-bucket/hello.txt"},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {

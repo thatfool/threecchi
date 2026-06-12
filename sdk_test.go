@@ -232,6 +232,37 @@ func TestSDKConditionalPut(t *testing.T) {
 	}
 }
 
+func TestSDKBucketLifecycle(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+
+	if _, err := client.CreateBucket(ctx, &s3.CreateBucketInput{
+		Bucket: aws.String("sdk-bucket"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.CreateBucket(ctx, &s3.CreateBucketInput{
+		Bucket: aws.String("sdk-bucket"),
+	})
+	var owned *types.BucketAlreadyOwnedByYou
+	if !errors.As(err, &owned) {
+		t.Errorf("re-create error = %v, want BucketAlreadyOwnedByYou", err)
+	}
+	if _, err := client.DeleteBucket(ctx, &s3.DeleteBucketInput{
+		Bucket: aws.String("sdk-bucket"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = client.DeleteBucket(ctx, &s3.DeleteBucketInput{
+		Bucket: aws.String("test-bucket"), // has objects
+	})
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "BucketNotEmpty" {
+		t.Errorf("delete non-empty error = %v, want BucketNotEmpty", err)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()
