@@ -66,6 +66,56 @@ func TestSDKHeadObject(t *testing.T) {
 	}
 }
 
+func TestSDKListBuckets(t *testing.T) {
+	client := sdkClient(t)
+	out, err := client.ListBuckets(t.Context(), &s3.ListBucketsInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Buckets) != 1 || *out.Buckets[0].Name != "test-bucket" {
+		t.Errorf("buckets = %+v, want test-bucket", out.Buckets)
+	}
+}
+
+func TestSDKListObjectsV2Paginated(t *testing.T) {
+	client := sdkClient(t)
+	p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+		Bucket:  aws.String("test-bucket"),
+		MaxKeys: aws.Int32(1),
+	})
+	var got []string
+	for p.HasMorePages() {
+		page, err := p.NextPage(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range page.Contents {
+			got = append(got, *o.Key)
+		}
+	}
+	want := []string{"hello.txt", "sub/nested.bin"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+}
+
+func TestSDKListObjectsV1Delimiter(t *testing.T) {
+	client := sdkClient(t)
+	out, err := client.ListObjects(t.Context(), &s3.ListObjectsInput{
+		Bucket:    aws.String("test-bucket"),
+		Delimiter: aws.String("/"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Contents) != 1 || *out.Contents[0].Key != "hello.txt" {
+		t.Errorf("contents = %+v, want hello.txt", out.Contents)
+	}
+	if len(out.CommonPrefixes) != 1 || *out.CommonPrefixes[0].Prefix != "sub/" {
+		t.Errorf("prefixes = %+v, want sub/", out.CommonPrefixes)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()

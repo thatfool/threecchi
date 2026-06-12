@@ -55,7 +55,7 @@ func checkError(t *testing.T, rec *httptest.ResponseRecorder, status int, code s
 func TestUnimplementedOperations(t *testing.T) {
 	s, _ := testServer(t)
 	for _, tc := range []struct{ method, target string }{
-		{"GET", "/"},
+		{"POST", "/"},
 		{"PUT", "/test-bucket"},
 		{"DELETE", "/test-bucket"},
 		{"PUT", "/test-bucket/hello.txt"},

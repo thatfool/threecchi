@@ -34,9 +34,17 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {
 	case bucket == "":
-		s.notImplemented(w, r)
+		if r.Method == http.MethodGet {
+			s.listBuckets(w, r)
+		} else {
+			s.notImplemented(w, r)
+		}
 	case key == "":
-		s.notImplemented(w, r)
+		if r.Method == http.MethodGet {
+			s.listObjects(w, r, bucket)
+		} else {
+			s.notImplemented(w, r)
+		}
 	default:
 		s.object(w, r, bucket, key)
 	}
@@ -54,6 +62,9 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	if !validBucketName(bucket) {
 		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
+		return
+	}
+	if !s.guardQuery(w, r, nil) {
 		return
 	}
 	if !safeKey(strings.TrimSuffix(key, "/")) {
@@ -93,6 +104,29 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	if r.Method == http.MethodGet {
 		io.Copy(w, f)
 	}
+}
+
+// guardQuery rejects requests carrying query parameters we do not implement,
+// so unsupported subresources fail loudly instead of being misinterpreted.
+// x-id is a no-op operation marker sent by aws-sdk-go-v2.
+func (s *server) guardQuery(w http.ResponseWriter, r *http.Request, allowed map[string]bool) bool {
+	for k := range r.URL.Query() {
+		if k == "x-id" {
+			continue
+		}
+		if !allowed[k] {
+			s.error(w, r, http.StatusNotImplemented, "NotImplemented", "query parameter not implemented: "+k)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) xml(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(xml.Header))
+	xml.NewEncoder(w).Encode(v)
 }
 
 func (s *server) error(w http.ResponseWriter, r *http.Request, status int, code, message string) {
