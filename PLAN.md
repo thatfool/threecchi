@@ -132,7 +132,13 @@ Version 0.1.0 Hina:
 Version 0.3.0 Katachi:
 6. Auth and config CLI: SigV4 header verification, API keys with scopes
    managed via CLI and stored in the database, presigned query-string
-   variant (with expiry enforcement), flag to keep anonymous mode for development
+   variant (with expiry enforcement), flag to keep anonymous mode for development.
+   Region becomes a stored config value (default us-east-1, replaces the
+   bucketRegion constant). Important: verify signatures using the region
+   from the client's credential scope, never enforce ours — otherwise any
+   client configured for a different region fails with baffling signature
+   mismatches. The configured region only affects what we report
+   (HeadBucket, GetBucketLocation).
    6a. config CLI + API key storage in sqlite
    6b. SigV4 header verification and scope enforcement, anonymous mode flag
    6c. presigned query-string variant with expiry enforcement
