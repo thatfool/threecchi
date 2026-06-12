@@ -302,6 +302,25 @@ func TestSDKCopyObject(t *testing.T) {
 	}
 }
 
+func TestSDKDeleteObjects(t *testing.T) {
+	client := sdkClient(t)
+	out, err := client.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{
+		Bucket: aws.String("test-bucket"),
+		Delete: &types.Delete{
+			Objects: []types.ObjectIdentifier{
+				{Key: aws.String("hello.txt")},
+				{Key: aws.String("not-there.txt")},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Deleted) != 2 || len(out.Errors) != 0 {
+		t.Errorf("Deleted = %d, Errors = %v", len(out.Deleted), out.Errors)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()

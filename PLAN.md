@@ -147,7 +147,7 @@ Version 0.3.0 Katachi:
    clients.
    7a. aws-chunked decoding with unsigned payloads and trailer parsing
    7b. streaming-signed payload verification (STREAMING-AWS4-HMAC-SHA256-PAYLOAD)
-   7c. checksum trailer validation (CRC32 etc.)
+   7c. checksum trailer validation (Content-MD5, CRC32 etc.)
 8. Client test harness and virtual hosted style URLs: podman network,
    client containers, network aliases, host name configuration.
    8a. aws cli works and passes

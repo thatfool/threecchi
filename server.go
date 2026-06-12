@@ -51,6 +51,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.createBucket(w, r, bucket)
 		case http.MethodDelete:
 			s.deleteBucket(w, r, bucket)
+		case http.MethodPost:
+			s.bucketPost(w, r, bucket)
 		default:
 			s.notImplemented(w, r)
 		}

@@ -146,13 +146,18 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 			s.error(w, r, http.StatusInternalServerError, "InternalError", "could not delete object")
 			return
 		}
-		// prune now-empty folders; Remove fails on non-empty dirs
-		for d := filepath.Dir(path); d != bucketDir; d = filepath.Dir(d) {
-			if os.Remove(d) != nil {
-				break
-			}
-		}
+		pruneEmptyParents(path, bucketDir)
 	}
 	// deleting a missing key is a success, matching S3
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// pruneEmptyParents removes now-empty folders between path and the bucket
+// root; Remove fails on non-empty dirs, which ends the walk.
+func pruneEmptyParents(path, bucketDir string) {
+	for d := filepath.Dir(path); d != bucketDir; d = filepath.Dir(d) {
+		if os.Remove(d) != nil {
+			return
+		}
+	}
 }
