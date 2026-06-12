@@ -182,12 +182,16 @@ func TestSDKPutDelete(t *testing.T) {
 	client := sdkClient(t)
 	ctx := t.Context()
 
-	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
+	put, err := client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String("test-bucket"),
 		Key:    aws.String("written/by/sdk.txt"),
 		Body:   strings.NewReader("sdk payload"),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if put.ETag == nil || *put.ETag == "" {
+		t.Error("PutObject response missing ETag")
 	}
 	out, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String("test-bucket"),

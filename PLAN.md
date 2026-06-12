@@ -164,6 +164,9 @@ Version 0.3.0 Katachi:
    config XML — since client code paths treat "no config" as fine but may
    treat 501 as fatal. Five lines each, implement on demand only.
 
+   Client compatibility notes:
+   - Verify that quoting with &#34; vs &quot; is ok
+
 
 When we start working on "not really necessary, but cool" features (see Future Ideas)
 -------------------------------------------------------------------------------------

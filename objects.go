@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/md5"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -47,15 +49,16 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		return
 	}
 
-	tmp, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
+	tmp, etag, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
 	if !ok {
 		return
 	}
 	defer os.Remove(tmp) // no-op after successful rename
 
-	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch) {
+	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, etag) {
 		return
 	}
+	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -95,33 +98,36 @@ func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 }
 
 // spoolTemp streams src to a temp file on the data filesystem so the commit
-// can be an atomic rename. errCode is used for read failures.
-func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader, errCode string) (string, bool) {
+// can be an atomic rename, hashing the payload on the way through.
+// errCode is used for read failures.
+func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader, errCode string) (tmpName, etag string, ok bool) {
 	tmpDir := filepath.Join(s.data, ".threecchi", "tmp")
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
-		return "", false
+		return "", "", false
 	}
 	tmp, err := os.CreateTemp(tmpDir, "put-*")
 	if err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
-		return "", false
+		return "", "", false
 	}
-	_, err = io.Copy(tmp, src)
+	h := md5.New()
+	_, err = io.Copy(io.MultiWriter(tmp, h), src)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
 		s.error(w, r, http.StatusBadRequest, errCode, "could not read the object payload")
-		return "", false
+		return "", "", false
 	}
-	return tmp.Name(), true
+	return tmp.Name(), fmt.Sprintf(`"%x"`, h.Sum(nil)), true
 }
 
 // commitObject moves tmp into place, evaluating existence conditionals
-// atomically with the rename. Writes the error response on failure.
-func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch string) bool {
+// atomically with the rename, and records the metadata row. Writes the
+// error response on failure.
+func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch, etag string) bool {
 	dst := filepath.Join(s.data, bucket, filepath.FromSlash(key))
 
 	s.writeMu.Lock()
@@ -153,7 +159,11 @@ func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store object")
 		return false
 	}
-	s.st.invalidate(bucket, key)
+	if fi, err := os.Stat(dst); err == nil {
+		s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), objectMeta{etag: etag})
+	} else {
+		s.st.invalidate(bucket, key)
+	}
 	return true
 }
 

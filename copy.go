@@ -13,7 +13,7 @@ import (
 type copyObjectResult struct {
 	XMLName      xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CopyObjectResult"`
 	LastModified string   `xml:"LastModified"`
-	// ETag is added in phase 4b
+	ETag         string   `xml:"ETag"`
 }
 
 func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
@@ -94,20 +94,20 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	}
 	defer src.Close()
 
-	tmp, ok := s.spoolTemp(w, r, src, "InternalError")
+	tmp, etag, ok := s.spoolTemp(w, r, src, "InternalError")
 	if !ok {
 		return
 	}
 	defer os.Remove(tmp)
 
-	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch) {
+	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, etag) {
 		return
 	}
 	mod := time.Now()
 	if fi, err := os.Stat(filepath.Join(s.data, bucket, filepath.FromSlash(key))); err == nil {
 		mod = fi.ModTime()
 	}
-	s.xml(w, copyObjectResult{LastModified: mod.UTC().Format(s3TimeFormat)})
+	s.xml(w, copyObjectResult{LastModified: mod.UTC().Format(s3TimeFormat), ETag: etag})
 }
 
 // parseCopySource decodes "/bucket/key" or "bucket/key" (URL-encoded).

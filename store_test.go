@@ -7,6 +7,14 @@ import (
 	"time"
 )
 
+func upsertFi(st *store, bucket, key string, fi os.FileInfo, m objectMeta) {
+	st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), m)
+}
+
+func lookupFi(st *store, bucket, key string, fi os.FileInfo) (objectMeta, bool) {
+	return st.lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano())
+}
+
 func statFor(t *testing.T, path string) os.FileInfo {
 	t.Helper()
 	fi, err := os.Stat(path)
@@ -21,9 +29,9 @@ func TestStoreLookupFreshness(t *testing.T) {
 	path := filepath.Join(dir, "test-bucket", "hello.txt")
 	fi := statFor(t, path)
 
-	s.st.upsert("test-bucket", "hello.txt", fi, objectMeta{etag: `"abc"`, contentType: "text/x-custom"})
+	upsertFi(s.st, "test-bucket", "hello.txt", fi, objectMeta{etag: `"abc"`, contentType: "text/x-custom"})
 
-	m, ok := s.st.lookup("test-bucket", "hello.txt", fi)
+	m, ok := lookupFi(s.st, "test-bucket", "hello.txt", fi)
 	if !ok || m.etag != `"abc"` || m.contentType != "text/x-custom" {
 		t.Fatalf("lookup = %+v, %v", m, ok)
 	}
@@ -32,18 +40,18 @@ func TestStoreLookupFreshness(t *testing.T) {
 	if err := os.WriteFile(path, []byte("changed content here"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.st.lookup("test-bucket", "hello.txt", statFor(t, path)); ok {
+	if _, ok := lookupFi(s.st, "test-bucket", "hello.txt", statFor(t, path)); ok {
 		t.Error("lookup returned stale metadata after size change")
 	}
 
 	// stale after only the mtime changes
 	fi = statFor(t, path)
-	s.st.upsert("test-bucket", "hello.txt", fi, objectMeta{etag: `"def"`})
+	upsertFi(s.st, "test-bucket", "hello.txt", fi, objectMeta{etag: `"def"`})
 	later := fi.ModTime().Add(2 * time.Second)
 	if err := os.Chtimes(path, later, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.st.lookup("test-bucket", "hello.txt", statFor(t, path)); ok {
+	if _, ok := lookupFi(s.st, "test-bucket", "hello.txt", statFor(t, path)); ok {
 		t.Error("lookup returned stale metadata after mtime change")
 	}
 }
@@ -52,15 +60,15 @@ func TestStoreReconcile(t *testing.T) {
 	s, dir := testServer(t)
 	helloFi := statFor(t, filepath.Join(dir, "test-bucket", "hello.txt"))
 
-	s.st.upsert("test-bucket", "hello.txt", helloFi, objectMeta{etag: `"keep"`})
-	s.st.upsert("test-bucket", "vanished.txt", helloFi, objectMeta{etag: `"gone"`})
+	upsertFi(s.st, "test-bucket", "hello.txt", helloFi, objectMeta{etag: `"keep"`})
+	upsertFi(s.st, "test-bucket", "vanished.txt", helloFi, objectMeta{etag: `"gone"`})
 	// stale row: right key, wrong size
 	nestedFi := statFor(t, filepath.Join(dir, "test-bucket", "sub", "nested.bin"))
-	s.st.upsert("test-bucket", "hello2.txt", nestedFi, objectMeta{etag: `"stale"`})
+	upsertFi(s.st, "test-bucket", "hello2.txt", nestedFi, objectMeta{etag: `"stale"`})
 
 	// marker row for an existing dir survives, missing dir does not
-	s.st.upsert("test-bucket", "sub/", nestedFi, objectMeta{contentType: "application/x-directory"})
-	s.st.upsert("test-bucket", "ghost-dir/", nestedFi, objectMeta{})
+	upsertFi(s.st, "test-bucket", "sub/", nestedFi, objectMeta{contentType: "application/x-directory"})
+	upsertFi(s.st, "test-bucket", "ghost-dir/", nestedFi, objectMeta{})
 
 	// crash leftovers in tmp get swept
 	tmpDir := filepath.Join(dir, ".threecchi", "tmp")
@@ -75,7 +83,7 @@ func TestStoreReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := s.st.lookup("test-bucket", "hello.txt", helloFi); !ok {
+	if _, ok := lookupFi(s.st, "test-bucket", "hello.txt", helloFi); !ok {
 		t.Error("fresh row pruned by reconcile")
 	}
 	for _, key := range []string{"vanished.txt", "hello2.txt", "ghost-dir/"} {
@@ -103,7 +111,7 @@ func TestWritePathsInvalidate(t *testing.T) {
 	s, dir := testServer(t)
 	path := filepath.Join(dir, "test-bucket", "hello.txt")
 	plant := func() {
-		s.st.upsert("test-bucket", "hello.txt", statFor(t, path), objectMeta{etag: `"x"`})
+		upsertFi(s.st, "test-bucket", "hello.txt", statFor(t, path), objectMeta{etag: `"x"`})
 	}
 	gone := func(what string) {
 		t.Helper()
@@ -120,7 +128,11 @@ func TestWritePathsInvalidate(t *testing.T) {
 	if rec := doPut(t, s, "/test-bucket/hello.txt", "new content", nil); rec.Code != 200 {
 		t.Fatal("overwrite failed")
 	}
-	gone("overwrite")
+	// since 4b an overwrite replaces the row with the fresh ETag
+	m, ok := lookupFi(s.st, "test-bucket", "hello.txt", statFor(t, path))
+	if !ok || m.etag == `"x"` || m.etag == "" {
+		t.Errorf("overwrite row = %+v, %v; want fresh etag", m, ok)
+	}
 
 	plant()
 	if rec := doRequest(t, s, "DELETE", "/test-bucket/hello.txt"); rec.Code != 204 {

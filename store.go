@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -106,27 +105,27 @@ func (st *store) reconcile() error {
 }
 
 // lookup returns the metadata row only if it is fresh for the given file.
-func (st *store) lookup(bucket, key string, fi fs.FileInfo) (objectMeta, bool) {
+func (st *store) lookup(bucket, key string, size, mtime int64) (objectMeta, bool) {
 	var m objectMeta
-	var size, mtime int64
+	var rowSize, rowMtime int64
 	err := st.db.QueryRow(
 		`SELECT size, mtime, etag, content_type, user_meta FROM objects WHERE bucket=? AND key=?`,
 		bucket, key,
-	).Scan(&size, &mtime, &m.etag, &m.contentType, &m.userMeta)
-	if err != nil || size != fi.Size() || mtime != fi.ModTime().UnixNano() {
+	).Scan(&rowSize, &rowMtime, &m.etag, &m.contentType, &m.userMeta)
+	if err != nil || rowSize != size || rowMtime != mtime {
 		return objectMeta{}, false
 	}
 	return m, true
 }
 
-func (st *store) upsert(bucket, key string, fi fs.FileInfo, m objectMeta) {
+func (st *store) upsert(bucket, key string, size, mtime int64, m objectMeta) {
 	_, err := st.db.Exec(`
 		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (bucket, key) DO UPDATE SET
 			size=excluded.size, mtime=excluded.mtime, etag=excluded.etag,
 			content_type=excluded.content_type, user_meta=excluded.user_meta`,
-		bucket, key, fi.Size(), fi.ModTime().UnixNano(), m.etag, m.contentType, m.userMeta)
+		bucket, key, size, mtime, m.etag, m.contentType, m.userMeta)
 	if err != nil {
 		log.Printf("store: upsert %s/%s: %v", bucket, key, err)
 	}

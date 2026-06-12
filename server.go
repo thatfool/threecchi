@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/xml"
+	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -113,8 +116,23 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416.
-	// ETag conditionals activate in phase 4c when the ETag header is set.
+
+	// lazy ETag: compute and cache on first read of an unknown file
+	meta, ok := s.st.lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano())
+	if !ok || meta.etag == "" {
+		h := md5.New()
+		if _, err := io.Copy(h, f); err == nil {
+			if _, err := f.Seek(0, io.SeekStart); err == nil {
+				meta.etag = fmt.Sprintf(`"%x"`, h.Sum(nil))
+				s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
+			}
+		}
+	}
+	if meta.etag != "" {
+		w.Header().Set("ETag", meta.etag)
+	}
+	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416,
+	// and with the ETag set also If-Match/If-None-Match/If-Range reads
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
@@ -130,8 +148,12 @@ func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 	w.Header().Set("Content-Type", "application/x-directory")
 	w.Header().Set("Content-Length", "0")
 	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
+	w.Header().Set("ETag", emptyMD5)
 	w.WriteHeader(http.StatusOK)
 }
+
+// emptyMD5 is the ETag of a zero-byte body, used for directory markers.
+const emptyMD5 = `"d41d8cd98f00b204e9800998ecf8427e"`
 
 const bucketRegion = "us-east-1"
 

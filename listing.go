@@ -40,6 +40,7 @@ type listAllMyBucketsResult struct {
 type xmlObject struct {
 	Key          string    `xml:"Key"`
 	LastModified string    `xml:"LastModified"`
+	ETag         string    `xml:"ETag,omitempty"`
 	Size         int64     `xml:"Size"`
 	StorageClass string    `xml:"StorageClass"`
 	Owner        *xmlOwner `xml:"Owner,omitempty"`
@@ -232,6 +233,13 @@ func (s *server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 			LastModified: it.obj.mod.UTC().Format(s3TimeFormat),
 			Size:         it.obj.size,
 			StorageClass: "STANDARD",
+		}
+		// ETags appear in listings only when already cached; listing
+		// never triggers hashing
+		if strings.HasSuffix(it.obj.key, "/") {
+			obj.ETag = emptyMD5
+		} else if m, ok := s.st.lookup(bucket, it.obj.key, it.obj.size, it.obj.mod.UnixNano()); ok && m.etag != "" {
+			obj.ETag = m.etag
 		}
 		if !v2 || q.Get("fetch-owner") == "true" {
 			obj.Owner = &fakeOwner
