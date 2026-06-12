@@ -68,6 +68,10 @@ func TestCreateBucketErrors(t *testing.T) {
 	// non-XML body is rejected like real S3 does
 	checkError(t, doPut(t, s, "/garbage-bucket", "definitely not xml", nil), 400, "MalformedXML")
 	checkError(t, doPut(t, s, "/garbage-bucket", `<WrongRoot/>`, nil), 400, "MalformedXML")
+
+	// copy with an empty destination key must not become a CreateBucket
+	rec := doPut(t, s, "/oops-bucket", "", map[string]string{"X-Amz-Copy-Source": "/test-bucket/hello.txt"})
+	checkError(t, rec, 400, "InvalidArgument")
 }
 
 func TestDeleteBucketErrors(t *testing.T) {

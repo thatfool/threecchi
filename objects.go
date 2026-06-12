@@ -46,30 +46,48 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		}
 	}
 
+	tmp, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
+	if !ok {
+		return
+	}
+	defer os.Remove(tmp) // no-op after successful rename
+
+	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch) {
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// spoolTemp streams src to a temp file on the data filesystem so the commit
+// can be an atomic rename. errCode is used for read failures.
+func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader, errCode string) (string, bool) {
 	tmpDir := filepath.Join(s.data, ".threecchi", "tmp")
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
-		return
+		return "", false
 	}
 	tmp, err := os.CreateTemp(tmpDir, "put-*")
 	if err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not prepare upload")
-		return
+		return "", false
 	}
-	defer os.Remove(tmp.Name()) // no-op after successful rename
-
-	_, err = io.Copy(tmp, r.Body)
+	_, err = io.Copy(tmp, src)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		s.error(w, r, http.StatusBadRequest, "IncompleteBody", "did not receive the full request body")
-		return
+		os.Remove(tmp.Name())
+		s.error(w, r, http.StatusBadRequest, errCode, "could not read the object payload")
+		return "", false
 	}
+	return tmp.Name(), true
+}
 
+// commitObject moves tmp into place, evaluating existence conditionals
+// atomically with the rename. Writes the error response on failure.
+func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch string) bool {
 	dst := filepath.Join(s.data, bucket, filepath.FromSlash(key))
 
-	// conditionals must be evaluated atomically with the rename
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -77,29 +95,29 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	exists := statErr == nil && fi.Mode().IsRegular()
 	if ifNoneMatch == "*" && exists {
 		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object already exists")
-		return
+		return false
 	}
 	if ifMatch == "*" && !exists {
 		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object does not exist")
-		return
+		return false
 	}
 	if statErr == nil && fi.IsDir() {
 		s.error(w, r, http.StatusConflict, "KeyConflict", "the key maps to an existing folder")
-		return
+		return false
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		s.error(w, r, http.StatusConflict, "KeyConflict", "a parent of the key is an existing object")
-		return
+		return false
 	}
-	if err := os.Rename(tmp.Name(), dst); err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		if _, serr := os.Stat(filepath.Join(s.data, bucket)); serr != nil {
 			s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the specified bucket does not exist")
-			return
+			return false
 		}
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store object")
-		return
+		return false
 	}
-	w.WriteHeader(http.StatusOK)
+	return true
 }
 
 func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, key string) {

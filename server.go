@@ -64,7 +64,11 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 	case http.MethodGet, http.MethodHead:
 		s.getObject(w, r, bucket, key)
 	case http.MethodPut:
-		s.putObject(w, r, bucket, key)
+		if r.Header.Get("X-Amz-Copy-Source") != "" {
+			s.copyObject(w, r, bucket, key)
+		} else {
+			s.putObject(w, r, bucket, key)
+		}
 	case http.MethodDelete:
 		s.deleteObject(w, r, bucket, key)
 	default:

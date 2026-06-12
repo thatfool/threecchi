@@ -263,6 +263,45 @@ func TestSDKBucketLifecycle(t *testing.T) {
 	}
 }
 
+func TestSDKCopyObject(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+
+	out, err := client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String("test-bucket"),
+		Key:        aws.String("copied-by-sdk.txt"),
+		CopySource: aws.String("test-bucket/hello.txt"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.CopyObjectResult == nil || out.CopyObjectResult.LastModified == nil {
+		t.Error("missing CopyObjectResult.LastModified")
+	}
+	got, err := client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("copied-by-sdk.txt"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(got.Body)
+	got.Body.Close()
+	if string(body) != "hello world\n" {
+		t.Errorf("copied body = %q", body)
+	}
+
+	_, err = client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String("test-bucket"),
+		Key:        aws.String("d.txt"),
+		CopySource: aws.String("test-bucket/absent.txt"),
+	})
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "NoSuchKey" {
+		t.Errorf("copy missing source error = %v, want NoSuchKey", err)
+	}
+}
+
 func TestSDKErrors(t *testing.T) {
 	client := sdkClient(t)
 	ctx := context.Background()

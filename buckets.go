@@ -15,6 +15,12 @@ func (s *server) createBucket(w http.ResponseWriter, r *http.Request, bucket str
 	if !s.guardQuery(w, r, nil) {
 		return
 	}
+	// a copy-source here is almost certainly a copy with an empty
+	// destination key — fail loudly instead of creating a bucket
+	if r.Header.Get("X-Amz-Copy-Source") != "" {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "x-amz-copy-source requires a destination key")
+		return
+	}
 	if !validBucketName(bucket) {
 		s.error(w, r, http.StatusBadRequest, "InvalidBucketName", "the specified bucket is not valid")
 		return
