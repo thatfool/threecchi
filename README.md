@@ -29,6 +29,7 @@ Flags
 General operation:
     -listen :9000         listen address
     -data /data           directory to serve
+    -version              print version and exit
 
 Feature flags:
     -min-part-size BYTES  minimum non-final multipart part size (default 5 MiB)

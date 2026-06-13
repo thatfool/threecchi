@@ -41,6 +41,7 @@ type apiError struct {
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Server", serverHeader)
 	w.Header().Set("X-Amz-Request-Id", rand.Text())
 
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")

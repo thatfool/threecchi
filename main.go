@@ -3,6 +3,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,7 +15,13 @@ func main() {
 	data := flag.String("data", "/data", "directory to serve")
 	minPart := flag.Int64("min-part-size", defaultMinPartSize,
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("threecchi " + versionString())
+		return
+	}
 
 	fi, err := os.Stat(*data)
 	if err != nil {
@@ -36,7 +43,7 @@ func main() {
 	handler := newServer(*data, st)
 	handler.minPartSize = *minPart
 
-	log.Printf("threecchi: serving %s on %s", *data, *listen)
+	log.Printf("threecchi %s: serving %s on %s", versionString(), *data, *listen)
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,
