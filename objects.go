@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/md5"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,7 +103,12 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
-		s.error(w, r, http.StatusBadRequest, errCode, "could not read the object payload")
+		if errors.Is(err, errChunkSignature) {
+			s.error(w, r, http.StatusForbidden, "SignatureDoesNotMatch",
+				"the request signature we calculated does not match the signature you provided")
+		} else {
+			s.error(w, r, http.StatusBadRequest, errCode, "could not read the object payload")
+		}
 		return "", "", false
 	}
 	return tmp.Name(), fmt.Sprintf(`"%x"`, h.Sum(nil)), true

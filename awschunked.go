@@ -2,6 +2,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,7 +31,16 @@ func (s *server) payloadReader(w http.ResponseWriter, r *http.Request) (io.Reade
 	case "STREAMING-UNSIGNED-PAYLOAD-TRAILER", "STREAMING-UNSIGNED-PAYLOAD":
 		return newChunkedReader(r.Body), true
 	case "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER":
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "streaming signed payloads are not supported yet")
+		if cv := chunkVerifierFrom(r); cv != nil {
+			return newSignedChunkedReader(r.Body, cv), true
+		}
+		if s.anonymous {
+			// no key to verify against; the framing is the unsigned form
+			// once the chunk-signature extensions are ignored
+			return newChunkedReader(r.Body), true
+		}
+		s.error(w, r, http.StatusBadRequest, "AuthorizationHeaderMalformed",
+			"streaming signed payload without a verified seed signature")
 		return nil, false
 	default:
 		return r.Body, true
@@ -146,4 +159,123 @@ func readTrailers(br *bufio.Reader) (http.Header, error) {
 		}
 		h.Set(textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(k)), strings.TrimSpace(v))
 	}
+}
+
+// chunkVerifier validates the per-chunk signature chain of a streaming-signed
+// (STREAMING-AWS4-HMAC-SHA256-PAYLOAD) body. Each chunk signs the previous
+// signature plus the hash of its own data; the chain is seeded by the
+// request's header signature.
+type chunkVerifier struct {
+	signingKey []byte
+	scope      string // date/region/service/aws4_request
+	dateTime   string // X-Amz-Date
+	prevSig    string // signature of the previous chunk, seeded by the request
+}
+
+// emptyStringSHA256 is the hex SHA-256 of "", a fixed field of the chunk
+// string-to-sign.
+const emptyStringSHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+var errChunkSignature = errors.New("aws-chunked: chunk signature mismatch")
+
+func (v *chunkVerifier) verify(data []byte, providedSig string) error {
+	dataHash := sha256.Sum256(data)
+	sts := strings.Join([]string{
+		"AWS4-HMAC-SHA256-PAYLOAD",
+		v.dateTime,
+		v.scope,
+		v.prevSig,
+		emptyStringSHA256,
+		hex.EncodeToString(dataHash[:]),
+	}, "\n")
+	expected := hex.EncodeToString(hmacSHA256(v.signingKey, sts))
+	if !hmac.Equal([]byte(expected), []byte(providedSig)) {
+		return errChunkSignature
+	}
+	v.prevSig = expected
+	return nil
+}
+
+type chunkVerifierKey struct{}
+
+func chunkVerifierFrom(r *http.Request) *chunkVerifier {
+	cv, _ := r.Context().Value(chunkVerifierKey{}).(*chunkVerifier)
+	return cv
+}
+
+// signedChunkedReader decodes an aws-chunked body and verifies each chunk's
+// signature before releasing its bytes, so unverified data never reaches
+// storage. A whole chunk is buffered to hash it; clients use bounded chunk
+// sizes (the aws-sdk default is 64 KiB).
+type signedChunkedReader struct {
+	br       *bufio.Reader
+	v        *chunkVerifier
+	buf      []byte // verified bytes of the current chunk not yet returned
+	done     bool
+	err      error
+	trailers http.Header
+}
+
+func newSignedChunkedReader(r io.Reader, v *chunkVerifier) *signedChunkedReader {
+	return &signedChunkedReader{br: bufio.NewReader(r), v: v}
+}
+
+func (c *signedChunkedReader) Read(p []byte) (int, error) {
+	for len(c.buf) == 0 {
+		if c.err != nil {
+			return 0, c.err
+		}
+		if c.done {
+			c.err = io.EOF
+			return 0, io.EOF
+		}
+		if err := c.readChunk(); err != nil {
+			c.err = err
+			return 0, err
+		}
+	}
+	n := copy(p, c.buf)
+	c.buf = c.buf[n:]
+	return n, nil
+}
+
+// Trailers returns the parsed trailing headers, available after EOF.
+func (c *signedChunkedReader) Trailers() http.Header { return c.trailers }
+
+// readChunk reads one chunk, verifies its signature, and buffers its data.
+func (c *signedChunkedReader) readChunk() error {
+	line, err := readLine(c.br)
+	if err != nil {
+		return err
+	}
+	sizePart, sig := line, ""
+	if i := strings.IndexByte(line, ';'); i >= 0 {
+		sizePart = line[:i]
+		if k, v, ok := strings.Cut(line[i+1:], "="); ok && strings.TrimSpace(k) == "chunk-signature" {
+			sig = strings.TrimSpace(v)
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(sizePart), 16, 64)
+	if err != nil || n < 0 {
+		return fmt.Errorf("invalid aws-chunked size %q", line)
+	}
+	data := make([]byte, n)
+	if _, err := io.ReadFull(c.br, data); err != nil {
+		return err
+	}
+	if n > 0 {
+		if err := expectCRLF(c.br); err != nil {
+			return err
+		}
+	}
+	if err := c.v.verify(data, sig); err != nil {
+		return err
+	}
+	if n == 0 { // the terminating chunk signs the empty payload, then trailers
+		c.trailers, err = readTrailers(c.br)
+		c.done = true
+		return err
+	}
+	c.buf = data
+	return nil
 }

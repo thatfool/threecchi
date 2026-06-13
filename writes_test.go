@@ -134,9 +134,8 @@ func TestPutRejections(t *testing.T) {
 		{"missing bucket", "/absent-bucket/key", nil, 404, "NoSuchBucket"},
 		{"traversal key", "/test-bucket/../x", nil, 400, "InvalidArgument"},
 		{"marker with body", "/test-bucket/folder/", nil, 400, "InvalidArgument"},
-		// the unsigned aws-chunked variants are decoded (see awschunked_test.go);
-		// the signed streaming payload is still rejected loudly
-		{"streaming signed", "/test-bucket/k", map[string]string{"X-Amz-Content-Sha256": "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"}, 501, "NotImplemented"},
+		// aws-chunked variants (unsigned and signed) are decoded; see
+		// awschunked_test.go and streaming_test.go
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkError(t, doPut(t, s, tc.target, "body", tc.headers), tc.status, tc.code)

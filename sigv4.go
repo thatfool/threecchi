@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,21 +41,23 @@ type credential struct {
 
 // authenticate verifies the request and enforces the key's scope, writing
 // the appropriate S3 error and returning false on any failure. Anonymous
-// mode bypasses both.
-func (s *server) authenticate(w http.ResponseWriter, r *http.Request) bool {
+// mode bypasses both. It returns the request, possibly carrying a chunk
+// verifier in its context for a streaming-signed payload.
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	if s.anonymous {
-		return true
+		return r, true
 	}
 	var key apiKey
+	var cv *chunkVerifier
 	var code, msg string
 	switch {
 	case r.Header.Get("Authorization") != "":
-		key, code, msg = s.verifySigV4(r)
+		key, cv, code, msg = s.verifySigV4(r)
 	case r.URL.Query().Get("X-Amz-Algorithm") != "":
 		key, code, msg = s.verifyPresigned(r)
 	default:
 		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
-		return false
+		return r, false
 	}
 	if code != "" {
 		status := http.StatusForbidden
@@ -63,32 +66,37 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) bool {
 			status = http.StatusBadRequest
 		}
 		s.error(w, r, status, code, msg)
-		return false
+		return r, false
 	}
 	resource := strings.TrimPrefix(r.URL.Path, "/")
 	write := r.Method != http.MethodGet && r.Method != http.MethodHead
 	if !key.allows(write, resource) {
 		s.error(w, r, http.StatusForbidden, "AccessDenied", "the api key is not allowed to access this resource")
-		return false
+		return r, false
 	}
-	return true
+	if cv != nil {
+		r = r.WithContext(context.WithValue(r.Context(), chunkVerifierKey{}, cv))
+	}
+	return r, true
 }
 
 // verifySigV4 returns the matched key, or an S3 error code and message. The
 // signing key is derived with the region from the client's own credential
-// scope, never our configured one, so clients set to any region verify.
-func (s *server) verifySigV4(r *http.Request) (apiKey, string, string) {
+// scope, never our configured one, so clients set to any region verify. For
+// a streaming-signed payload it also returns a chunk verifier seeded with the
+// request signature, to verify the per-chunk signature chain.
+func (s *server) verifySigV4(r *http.Request) (apiKey, *chunkVerifier, string, string) {
 	cred, signedHeaders, providedSig, err := parseAuthHeader(r.Header.Get("Authorization"))
 	if err != nil {
-		return apiKey{}, "AuthorizationHeaderMalformed", err.Error()
+		return apiKey{}, nil, "AuthorizationHeaderMalformed", err.Error()
 	}
 	key, ok := s.st.getAPIKey(cred.accessKeyID)
 	if !ok {
-		return apiKey{}, "InvalidAccessKeyId", "the access key id does not exist in our records"
+		return apiKey{}, nil, "InvalidAccessKeyId", "the access key id does not exist in our records"
 	}
 	amzDate := r.Header.Get("X-Amz-Date")
 	if amzDate == "" {
-		return apiKey{}, "AccessDenied", "missing X-Amz-Date header"
+		return apiKey{}, nil, "AccessDenied", "missing X-Amz-Date header"
 	}
 
 	payload := r.Header.Get("X-Amz-Content-Sha256")
@@ -100,9 +108,19 @@ func (s *server) verifySigV4(r *http.Request) (apiKey, string, string) {
 	signing := deriveSigningKey(key.secret, cred)
 	expected := hex.EncodeToString(hmacSHA256(signing, sts))
 	if !hmac.Equal([]byte(expected), []byte(providedSig)) {
-		return apiKey{}, "SignatureDoesNotMatch", "the request signature we calculated does not match the signature you provided"
+		return apiKey{}, nil, "SignatureDoesNotMatch", "the request signature we calculated does not match the signature you provided"
 	}
-	return key, "", ""
+
+	var cv *chunkVerifier
+	if payload == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD" || payload == "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER" {
+		cv = &chunkVerifier{
+			signingKey: signing,
+			scope:      cred.date + "/" + cred.region + "/" + cred.service + "/aws4_request",
+			dateTime:   amzDate,
+			prevSig:    providedSig, // the seed signature chains into the first chunk
+		}
+	}
+	return key, cv, "", ""
 }
 
 // verifyPresigned validates a query-string (presigned URL) signature and
