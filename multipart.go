@@ -147,7 +147,11 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 		return
 	}
 
-	tmp, etag, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
+	body, ok := s.payloadReader(w, r)
+	if !ok {
+		return
+	}
+	tmp, etag, ok := s.spoolTemp(w, r, body, "IncompleteBody")
 	if !ok {
 		return
 	}

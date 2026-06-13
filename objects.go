@@ -24,9 +24,8 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
-	if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") ||
-		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "aws-chunked payloads are not implemented yet")
+	body, ok := s.payloadReader(w, r)
+	if !ok {
 		return
 	}
 	userMeta, ok := extractUserMeta(r)
@@ -36,11 +35,11 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 
 	if strings.HasSuffix(key, "/") {
-		s.putDirectoryMarker(w, r, bucket, key, ifNoneMatch, ifMatch)
+		s.putDirectoryMarker(w, r, bucket, key, body, ifNoneMatch, ifMatch)
 		return
 	}
 
-	tmp, etag, ok := s.spoolTemp(w, r, r.Body, "IncompleteBody")
+	tmp, etag, ok := s.spoolTemp(w, r, body, "IncompleteBody")
 	if !ok {
 		return
 	}
@@ -56,9 +55,9 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 
 // putDirectoryMarker maps "key/" onto a directory. The body must be empty:
 // a filesystem directory cannot hold object content.
-func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, bucket, key, ifNoneMatch, ifMatch string) {
+func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, bucket, key string, body io.Reader, ifNoneMatch, ifMatch string) {
 	var probe [1]byte
-	if n, _ := r.Body.Read(probe[:]); n > 0 {
+	if n, _ := body.Read(probe[:]); n > 0 {
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "directory markers must have an empty body")
 		return
 	}
