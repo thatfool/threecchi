@@ -61,10 +61,6 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
-	if (ifNoneMatch != "" && ifNoneMatch != "*") || (ifMatch != "" && ifMatch != "*") {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "ETag-based conditionals are not implemented yet")
-		return
-	}
 
 	if fi, err := os.Stat(filepath.Join(s.data, srcBucket)); err != nil || !fi.IsDir() {
 		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the source bucket does not exist")
@@ -77,7 +73,7 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 		return
 	}
 
-	if !s.checkCopySourceConditions(w, r, srcFi.ModTime()) {
+	if !s.checkCopySourceConditions(w, r, srcBucket, srcKey, srcFi.ModTime()) {
 		return
 	}
 
@@ -127,22 +123,22 @@ func parseCopySource(src string) (bucket, key string, ok bool) {
 }
 
 // checkCopySourceConditions evaluates the x-amz-copy-source-if-* headers
-// against the source object. ETag-valued ones fail loudly until phase 4.
-func (s *server) checkCopySourceConditions(w http.ResponseWriter, r *http.Request, mod time.Time) bool {
+// against the source object. The source is known to exist here.
+func (s *server) checkCopySourceConditions(w http.ResponseWriter, r *http.Request, srcBucket, srcKey string, mod time.Time) bool {
 	mod = mod.Truncate(time.Second)
 
-	if v := r.Header.Get("X-Amz-Copy-Source-If-Match"); v != "" && v != "*" {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "ETag-based copy-source conditionals are not implemented yet")
-		return false
-	}
-	if v := r.Header.Get("X-Amz-Copy-Source-If-None-Match"); v != "" {
-		if v != "*" {
-			s.error(w, r, http.StatusNotImplemented, "NotImplemented", "ETag-based copy-source conditionals are not implemented yet")
+	ifMatch := r.Header.Get("X-Amz-Copy-Source-If-Match")
+	ifNoneMatch := r.Header.Get("X-Amz-Copy-Source-If-None-Match")
+	if ifMatch != "" || ifNoneMatch != "" {
+		_, srcETag := s.objectETag(srcBucket, srcKey, hasETagValue(ifMatch) || hasETagValue(ifNoneMatch))
+		if ifMatch != "" && !etagInList(ifMatch, srcETag) {
+			s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "copy-source precondition failed")
 			return false
 		}
-		// the source exists by definition, so * never matches nothing
-		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "copy-source precondition failed")
-		return false
+		if ifNoneMatch != "" && etagInList(ifNoneMatch, srcETag) {
+			s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "copy-source precondition failed")
+			return false
+		}
 	}
 	if v := r.Header.Get("X-Amz-Copy-Source-If-Modified-Since"); v != "" {
 		if t, err := http.ParseTime(v); err == nil && !mod.After(t) {

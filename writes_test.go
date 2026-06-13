@@ -108,9 +108,18 @@ func TestPutIfMatch(t *testing.T) {
 	if rec := doPut(t, s, "/test-bucket/hello.txt", "updated", map[string]string{"If-Match": "*"}); rec.Code != 200 {
 		t.Fatalf("if-match existing status = %d", rec.Code)
 	}
-	// ETag-based conditionals must fail loudly until phase 4
-	checkError(t, doPut(t, s, "/test-bucket/hello.txt", "x", map[string]string{"If-Match": `"abc"`}), 501, "NotImplemented")
-	checkError(t, doPut(t, s, "/test-bucket/hello.txt", "x", map[string]string{"If-None-Match": `"abc"`}), 501, "NotImplemented")
+	// ETag-valued conditionals compare against the current object
+	cur := doRequest(t, s, "GET", "/test-bucket/hello.txt").Header().Get("ETag")
+	checkError(t, doPut(t, s, "/test-bucket/hello.txt", "x", map[string]string{"If-Match": `"wrong"`}), 412, "PreconditionFailed")
+	if rec := doPut(t, s, "/test-bucket/hello.txt", "matched", map[string]string{"If-Match": cur}); rec.Code != 200 {
+		t.Errorf("if-match correct etag = %d", rec.Code)
+	}
+	// If-None-Match with the current etag must block the overwrite
+	cur = doRequest(t, s, "GET", "/test-bucket/hello.txt").Header().Get("ETag")
+	checkError(t, doPut(t, s, "/test-bucket/hello.txt", "x", map[string]string{"If-None-Match": cur}), 412, "PreconditionFailed")
+	if rec := doPut(t, s, "/test-bucket/hello.txt", "ok", map[string]string{"If-None-Match": `"other"`}); rec.Code != 200 {
+		t.Errorf("if-none-match different etag = %d", rec.Code)
+	}
 }
 
 func TestPutRejections(t *testing.T) {
@@ -149,8 +158,14 @@ func TestDeleteSemantics(t *testing.T) {
 		t.Errorf("delete missing key = %d, want 204", rec.Code)
 	}
 	checkError(t, doRequest(t, s, "DELETE", "/absent-bucket/key"), 404, "NoSuchBucket")
-	rec := doRequestH(t, s, "DELETE", "/test-bucket/hello.txt", map[string]string{"If-Match": `"abc"`})
-	checkError(t, rec, 501, "NotImplemented")
+	// conditional delete: wrong etag blocks, correct etag proceeds
+	checkError(t, doRequestH(t, s, "DELETE", "/test-bucket/hello.txt", map[string]string{"If-Match": `"abc"`}), 412, "PreconditionFailed")
+	cur := doRequest(t, s, "GET", "/test-bucket/hello.txt").Header().Get("ETag")
+	if rec := doRequestH(t, s, "DELETE", "/test-bucket/hello.txt", map[string]string{"If-Match": cur}); rec.Code != 204 {
+		t.Errorf("conditional delete correct etag = %d, want 204", rec.Code)
+	}
+	// If-Match against a missing key is a precondition failure
+	checkError(t, doRequestH(t, s, "DELETE", "/test-bucket/gone.txt", map[string]string{"If-Match": `"x"`}), 412, "PreconditionFailed")
 	// folder delete is a no-op for now (3e)
 	if rec := doRequest(t, s, "DELETE", "/test-bucket/sub/"); rec.Code != 204 {
 		t.Errorf("delete folder marker = %d, want 204", rec.Code)

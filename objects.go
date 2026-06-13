@@ -24,14 +24,6 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
-	if ifNoneMatch != "" && ifNoneMatch != "*" {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "If-None-Match supports only *")
-		return
-	}
-	if ifMatch != "" && ifMatch != "*" {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "ETag-based If-Match is not implemented yet")
-		return
-	}
 	if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") ||
 		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
 		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "aws-chunked payloads are not implemented yet")
@@ -75,18 +67,11 @@ func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	fi, statErr := os.Stat(path)
-	if statErr == nil && !fi.IsDir() {
+	if fi, statErr := os.Stat(path); statErr == nil && !fi.IsDir() {
 		s.error(w, r, http.StatusConflict, "KeyConflict", "the key maps to an existing object")
 		return
 	}
-	exists := statErr == nil
-	if ifNoneMatch == "*" && exists {
-		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object already exists")
-		return
-	}
-	if ifMatch == "*" && !exists {
-		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object does not exist")
+	if !s.checkWritePreconditions(w, r, bucket, key, ifNoneMatch, ifMatch) {
 		return
 	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
@@ -133,18 +118,11 @@ func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, ke
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	fi, statErr := os.Stat(dst)
-	exists := statErr == nil && fi.Mode().IsRegular()
-	if ifNoneMatch == "*" && exists {
-		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object already exists")
-		return false
-	}
-	if ifMatch == "*" && !exists {
-		s.error(w, r, http.StatusPreconditionFailed, "PreconditionFailed", "the object does not exist")
-		return false
-	}
-	if statErr == nil && fi.IsDir() {
+	if fi, statErr := os.Stat(dst); statErr == nil && fi.IsDir() {
 		s.error(w, r, http.StatusConflict, "KeyConflict", "the key maps to an existing folder")
+		return false
+	}
+	if !s.checkWritePreconditions(w, r, bucket, key, ifNoneMatch, ifMatch) {
 		return false
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -178,13 +156,15 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "threecchi does not support this object key")
 		return
 	}
-	if r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "" {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "conditional delete is not implemented")
-		return
-	}
+	ifNoneMatch := r.Header.Get("If-None-Match")
+	ifMatch := r.Header.Get("If-Match")
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+
+	if !s.checkWritePreconditions(w, r, bucket, key, ifNoneMatch, ifMatch) {
+		return
+	}
 
 	bucketDir := filepath.Join(s.data, bucket)
 	path := filepath.Join(bucketDir, filepath.FromSlash(key))

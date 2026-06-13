@@ -71,7 +71,7 @@ func TestCopyObjectErrors(t *testing.T) {
 		{"self copy", "/test-bucket/hello.txt", "/test-bucket/hello.txt", nil, 400, "InvalidRequest"},
 		{"bad directive", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Metadata-Directive": "MERGE"}, 400, "InvalidArgument"},
 		{"meta header", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Meta-K": "v"}, 501, "NotImplemented"},
-		{"etag copy-source cond", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Copy-Source-If-Match": `"abc"`}, 501, "NotImplemented"},
+		{"copy-source if-match wrong", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Copy-Source-If-Match": `"abc"`}, 412, "PreconditionFailed"},
 		{"dest exists if-none-match", "/test-bucket/hello.txt", "/test-bucket/sub/nested.bin", map[string]string{"If-None-Match": "*"}, 412, "PreconditionFailed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -84,6 +84,38 @@ func TestCopyObjectErrors(t *testing.T) {
 		map[string]string{"X-Amz-Metadata-Directive": "REPLACE"})
 	if rec.Code != 200 {
 		t.Errorf("self copy with REPLACE = %d, body = %s", rec.Code, rec.Body)
+	}
+}
+
+func TestCopySourceETagConditions(t *testing.T) {
+	s, _ := testServer(t)
+	srcETag := doRequest(t, s, "GET", "/test-bucket/hello.txt").Header().Get("ETag")
+
+	// matching copy-source-if-match proceeds
+	if rec := doCopy(t, s, "/test-bucket/ok.txt", "/test-bucket/hello.txt",
+		map[string]string{"X-Amz-Copy-Source-If-Match": srcETag}); rec.Code != 200 {
+		t.Errorf("matching copy-source-if-match = %d", rec.Code)
+	}
+	// matching copy-source-if-none-match fails
+	checkError(t, doCopy(t, s, "/test-bucket/no.txt", "/test-bucket/hello.txt",
+		map[string]string{"X-Amz-Copy-Source-If-None-Match": srcETag}), 412, "PreconditionFailed")
+	// non-matching copy-source-if-none-match proceeds
+	if rec := doCopy(t, s, "/test-bucket/ok2.txt", "/test-bucket/hello.txt",
+		map[string]string{"X-Amz-Copy-Source-If-None-Match": `"other"`}); rec.Code != 200 {
+		t.Errorf("non-matching copy-source-if-none-match = %d", rec.Code)
+	}
+}
+
+func TestCopyDestinationETagConditions(t *testing.T) {
+	s, _ := testServer(t)
+	// If-None-Match: "<etag>" against an existing destination blocks the copy
+	destETag := doRequest(t, s, "GET", "/test-bucket/hello.txt").Header().Get("ETag")
+	checkError(t, doCopy(t, s, "/test-bucket/hello.txt", "/test-bucket/sub/nested.bin",
+		map[string]string{"If-None-Match": destETag}), 412, "PreconditionFailed")
+	// If-Match against the existing destination etag proceeds
+	if rec := doCopy(t, s, "/test-bucket/hello.txt", "/test-bucket/sub/nested.bin",
+		map[string]string{"If-Match": destETag}); rec.Code != 200 {
+		t.Errorf("dest if-match = %d", rec.Code)
 	}
 }
 
