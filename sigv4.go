@@ -10,7 +10,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// presignParams are the SigV4 query-string parameters. Handlers must ignore
+// them in guardQuery, since they are authentication, not operation subresources.
+var presignParams = map[string]bool{
+	"X-Amz-Algorithm":      true,
+	"X-Amz-Credential":     true,
+	"X-Amz-Date":           true,
+	"X-Amz-Expires":        true,
+	"X-Amz-SignedHeaders":  true,
+	"X-Amz-Signature":      true,
+	"X-Amz-Security-Token": true,
+}
 
 // SigV4 header authentication (AWS Signature Version 4, Authorization
 // header form). Here we verify the header signature over the declared
@@ -32,14 +45,21 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) bool {
 	if s.anonymous {
 		return true
 	}
-	if r.Header.Get("Authorization") == "" {
+	var key apiKey
+	var code, msg string
+	switch {
+	case r.Header.Get("Authorization") != "":
+		key, code, msg = s.verifySigV4(r)
+	case r.URL.Query().Get("X-Amz-Algorithm") != "":
+		key, code, msg = s.verifyPresigned(r)
+	default:
 		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
 		return false
 	}
-	key, code, msg := s.verifySigV4(r)
 	if code != "" {
 		status := http.StatusForbidden
-		if code == "AuthorizationHeaderMalformed" {
+		switch code {
+		case "AuthorizationHeaderMalformed", "AuthorizationQueryParametersError":
 			status = http.StatusBadRequest
 		}
 		s.error(w, r, status, code, msg)
@@ -71,12 +91,73 @@ func (s *server) verifySigV4(r *http.Request) (apiKey, string, string) {
 		return apiKey{}, "AccessDenied", "missing X-Amz-Date header"
 	}
 
-	canonical := canonicalRequest(r, signedHeaders)
+	payload := r.Header.Get("X-Amz-Content-Sha256")
+	if payload == "" {
+		payload = "UNSIGNED-PAYLOAD"
+	}
+	canonical := canonicalRequest(r, signedHeaders, r.URL.Query(), payload)
 	sts := stringToSign(amzDate, cred, canonical)
 	signing := deriveSigningKey(key.secret, cred)
 	expected := hex.EncodeToString(hmacSHA256(signing, sts))
 	if !hmac.Equal([]byte(expected), []byte(providedSig)) {
 		return apiKey{}, "SignatureDoesNotMatch", "the request signature we calculated does not match the signature you provided"
+	}
+	return key, "", ""
+}
+
+// verifyPresigned validates a query-string (presigned URL) signature and
+// enforces its expiry window. The signed payload is always UNSIGNED-PAYLOAD,
+// and X-Amz-Signature is the one query parameter excluded from the signature.
+func (s *server) verifyPresigned(r *http.Request) (apiKey, string, string) {
+	q := r.URL.Query()
+	if q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" {
+		return apiKey{}, "AuthorizationQueryParametersError", "unsupported or missing X-Amz-Algorithm"
+	}
+	providedSig := q.Get("X-Amz-Signature")
+	amzDate := q.Get("X-Amz-Date")
+	signedHeadersRaw := q.Get("X-Amz-SignedHeaders")
+	credStr := q.Get("X-Amz-Credential")
+	if providedSig == "" || amzDate == "" || signedHeadersRaw == "" || credStr == "" {
+		return apiKey{}, "AuthorizationQueryParametersError", "missing presigned query parameter"
+	}
+	cs := strings.Split(credStr, "/")
+	if len(cs) != 5 || cs[4] != "aws4_request" {
+		return apiKey{}, "AuthorizationQueryParametersError", "malformed credential scope"
+	}
+	cred := credential{accessKeyID: cs[0], date: cs[1], region: cs[2], service: cs[3]}
+
+	expires, err := strconv.Atoi(q.Get("X-Amz-Expires"))
+	if err != nil || expires <= 0 || expires > 604800 {
+		return apiKey{}, "AuthorizationQueryParametersError", "X-Amz-Expires must be a number of seconds between 1 and 604800"
+	}
+	key, ok := s.st.getAPIKey(cred.accessKeyID)
+	if !ok {
+		return apiKey{}, "InvalidAccessKeyId", "the access key id does not exist in our records"
+	}
+
+	signed := strings.Split(signedHeadersRaw, ";")
+	sort.Strings(signed)
+	// every query parameter except the signature itself is signed
+	signedQuery := make(url.Values, len(q))
+	for k, v := range q {
+		if k != "X-Amz-Signature" {
+			signedQuery[k] = v
+		}
+	}
+	canonical := canonicalRequest(r, signed, signedQuery, "UNSIGNED-PAYLOAD")
+	sts := stringToSign(amzDate, cred, canonical)
+	expected := hex.EncodeToString(hmacSHA256(deriveSigningKey(key.secret, cred), sts))
+	if !hmac.Equal([]byte(expected), []byte(providedSig)) {
+		return apiKey{}, "SignatureDoesNotMatch", "the request signature we calculated does not match the signature you provided"
+	}
+
+	// the date and expiry are now signature-verified, so trustworthy
+	start, err := time.Parse("20060102T150405Z", amzDate)
+	if err != nil {
+		return apiKey{}, "AuthorizationQueryParametersError", "malformed X-Amz-Date"
+	}
+	if time.Now().After(start.Add(time.Duration(expires) * time.Second)) {
+		return apiKey{}, "AccessDenied", "Request has expired"
 	}
 	return key, "", ""
 }
@@ -108,14 +189,11 @@ func parseAuthHeader(h string) (credential, []string, string, error) {
 	return credential{accessKeyID: cs[0], date: cs[1], region: cs[2], service: cs[3]}, signed, sig, nil
 }
 
-// canonicalRequest builds the AWS canonical request string. The payload
-// hash is taken verbatim from x-amz-content-sha256 (whatever the client
-// declared); validating it against the body is not yet implemented.
-func canonicalRequest(r *http.Request, signedHeaders []string) string {
-	payload := r.Header.Get("X-Amz-Content-Sha256")
-	if payload == "" {
-		payload = "UNSIGNED-PAYLOAD"
-	}
+// canonicalRequest builds the AWS canonical request string over the given
+// signed query and payload hash. Header auth passes the full query and the
+// x-amz-content-sha256 value; presigned auth passes the query minus the
+// signature and a literal UNSIGNED-PAYLOAD.
+func canonicalRequest(r *http.Request, signedHeaders []string, query url.Values, payload string) string {
 	var headers strings.Builder
 	for _, h := range signedHeaders {
 		headers.WriteString(h)
@@ -126,7 +204,7 @@ func canonicalRequest(r *http.Request, signedHeaders []string) string {
 	return strings.Join([]string{
 		r.Method,
 		uriEncode(r.URL.Path, false),
-		canonicalQuery(r.URL.Query()),
+		canonicalQuery(query),
 		headers.String(),
 		strings.Join(signedHeaders, ";"),
 		payload,

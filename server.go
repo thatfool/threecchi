@@ -266,10 +266,11 @@ func (s *server) getBucketVersioning(w http.ResponseWriter, r *http.Request, buc
 
 // guardQuery rejects requests carrying query parameters we do not implement,
 // so unsupported subresources fail loudly instead of being misinterpreted.
-// x-id is a no-op operation marker sent by aws-sdk-go-v2.
+// x-id is a no-op operation marker sent by aws-sdk-go-v2; the presigned
+// signing params are authentication, already consumed by authenticate.
 func (s *server) guardQuery(w http.ResponseWriter, r *http.Request, allowed map[string]bool) bool {
 	for k := range r.URL.Query() {
-		if k == "x-id" {
+		if k == "x-id" || presignParams[k] {
 			continue
 		}
 		if !allowed[k] {
