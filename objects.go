@@ -29,11 +29,10 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "aws-chunked payloads are not implemented yet")
 		return
 	}
-	for h := range r.Header {
-		if strings.HasPrefix(strings.ToLower(h), "x-amz-meta-") {
-			s.error(w, r, http.StatusNotImplemented, "NotImplemented", "user metadata is not implemented yet")
-			return
-		}
+	userMeta, ok := extractUserMeta(r)
+	if !ok {
+		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
+		return
 	}
 
 	if strings.HasSuffix(key, "/") {
@@ -47,7 +46,8 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 	defer os.Remove(tmp) // no-op after successful rename
 
-	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, etag) {
+	meta := objectMeta{etag: etag, contentType: r.Header.Get("Content-Type"), userMeta: userMeta}
+	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return
 	}
 	w.Header().Set("ETag", etag)
@@ -112,7 +112,7 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 // commitObject moves tmp into place, evaluating existence conditionals
 // atomically with the rename, and records the metadata row. Writes the
 // error response on failure.
-func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch, etag string) bool {
+func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch string, meta objectMeta) bool {
 	dst := filepath.Join(s.data, bucket, filepath.FromSlash(key))
 
 	s.writeMu.Lock()
@@ -138,7 +138,7 @@ func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		return false
 	}
 	if fi, err := os.Stat(dst); err == nil {
-		s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), objectMeta{etag: etag})
+		s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
 	} else {
 		s.st.invalidate(bucket, key)
 	}

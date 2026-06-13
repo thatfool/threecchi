@@ -111,13 +111,8 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 	defer f.Close()
 
-	ct := mime.TypeByExtension(filepath.Ext(key))
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ct)
-
-	// lazy ETag: compute and cache on first read of an unknown file
+	// fresh metadata row, if any, supplies the stored content type and
+	// user metadata; a stale/absent row falls back to guessing
 	meta, ok := s.st.lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano())
 	if !ok || meta.etag == "" {
 		h := md5.New()
@@ -128,6 +123,15 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 			}
 		}
 	}
+
+	ct := meta.contentType
+	if ct == "" {
+		if ct = mime.TypeByExtension(filepath.Ext(key)); ct == "" {
+			ct = "application/octet-stream"
+		}
+	}
+	w.Header().Set("Content-Type", ct)
+	writeUserMeta(w, meta.userMeta)
 	if meta.etag != "" {
 		w.Header().Set("ETag", meta.etag)
 	}

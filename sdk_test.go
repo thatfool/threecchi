@@ -267,6 +267,33 @@ func TestSDKBucketLifecycle(t *testing.T) {
 	}
 }
 
+func TestSDKMetadata(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+	if _, err := client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      aws.String("test-bucket"),
+		Key:         aws.String("meta.json"),
+		Body:        strings.NewReader("{}"),
+		ContentType: aws.String("application/json"),
+		Metadata:    map[string]string{"team": "platform", "env": "prod"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("meta.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.ContentType == nil || *out.ContentType != "application/json" {
+		t.Errorf("ContentType = %v", out.ContentType)
+	}
+	if out.Metadata["team"] != "platform" || out.Metadata["env"] != "prod" {
+		t.Errorf("Metadata = %v", out.Metadata)
+	}
+}
+
 func TestSDKCopyObject(t *testing.T) {
 	client := sdkClient(t)
 	ctx := t.Context()

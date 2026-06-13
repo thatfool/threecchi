@@ -46,17 +46,17 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 		return
 	}
 
-	switch r.Header.Get("X-Amz-Metadata-Directive") {
-	case "", "COPY", "REPLACE": // no stored metadata yet, both are no-ops (phase 4d)
+	directive := r.Header.Get("X-Amz-Metadata-Directive")
+	switch directive {
+	case "", "COPY", "REPLACE":
 	default:
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "invalid x-amz-metadata-directive")
 		return
 	}
-	for h := range r.Header {
-		if strings.HasPrefix(strings.ToLower(h), "x-amz-meta-") {
-			s.error(w, r, http.StatusNotImplemented, "NotImplemented", "user metadata is not implemented yet")
-			return
-		}
+	reqUserMeta, ok := extractUserMeta(r)
+	if !ok {
+		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
+		return
 	}
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
@@ -96,7 +96,16 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	}
 	defer os.Remove(tmp)
 
-	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, etag) {
+	meta := objectMeta{etag: etag}
+	if directive == "REPLACE" {
+		meta.contentType = r.Header.Get("Content-Type")
+		meta.userMeta = reqUserMeta
+	} else if src, ok := s.st.lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano()); ok {
+		// COPY: inherit the source's stored metadata when fresh
+		meta.contentType = src.contentType
+		meta.userMeta = src.userMeta
+	}
+	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return
 	}
 	mod := time.Now()

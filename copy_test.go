@@ -70,7 +70,6 @@ func TestCopyObjectErrors(t *testing.T) {
 		{"versionId", "/test-bucket/d", "/test-bucket/hello.txt?versionId=abc", nil, 501, "NotImplemented"},
 		{"self copy", "/test-bucket/hello.txt", "/test-bucket/hello.txt", nil, 400, "InvalidRequest"},
 		{"bad directive", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Metadata-Directive": "MERGE"}, 400, "InvalidArgument"},
-		{"meta header", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Meta-K": "v"}, 501, "NotImplemented"},
 		{"copy-source if-match wrong", "/test-bucket/d", "/test-bucket/hello.txt", map[string]string{"X-Amz-Copy-Source-If-Match": `"abc"`}, 412, "PreconditionFailed"},
 		{"dest exists if-none-match", "/test-bucket/hello.txt", "/test-bucket/sub/nested.bin", map[string]string{"If-None-Match": "*"}, 412, "PreconditionFailed"},
 	} {
