@@ -50,20 +50,42 @@ CREATE TABLE IF NOT EXISTS upload_parts (
 	size        INTEGER NOT NULL,
 	PRIMARY KEY (upload_id, part_number)
 );
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS config (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+	access_key_id  TEXT PRIMARY KEY,
+	secret_key     TEXT    NOT NULL,
+	read_patterns  TEXT    NOT NULL DEFAULT '[]',
+	write_patterns TEXT    NOT NULL DEFAULT '[]',
+	created        INTEGER NOT NULL
+);
+PRAGMA user_version = 3;
 `
 
 func openStore(data string) (*store, error) {
 	dir := filepath.Join(data, ".threecchi")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// 0700: the db holds API key secrets, keep it off other users.
+	// Chmod too, in case the dir predates this and was created 0755.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
 	// no WAL: single process, and WAL shm files misbehave on virtiofs mounts
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "threecchi.db")+"?_pragma=busy_timeout(5000)")
+	dbPath := filepath.Join(dir, "threecchi.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
 	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// the schema exec created the file; restrict it to the owner
+	if err := os.Chmod(dbPath, 0o600); err != nil {
 		db.Close()
 		return nil, err
 	}

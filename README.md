@@ -35,6 +35,33 @@ Feature flags:
     -min-part-size BYTES  minimum non-final multipart part size (default 5 MiB)
 
 
+Configuration
+-------------
+
+API keys and config live in the same database as object metadata, so the
+management subcommands take the same -data directory as the server.
+
+Recognized config values:
+
+    region      region name reported by certain API calls (default: us-east-1)
+
+Reading/writing Config values:
+
+    threecchi config set  -data /data region eu-west-1
+    threecchi config get  -data /data region
+    threecchi config list -data /data
+
+API keys with read/write scopes (regular expressions matched against the
+"bucket/key" resource path; -read and -write are repeatable):
+
+    threecchi key add -data /data -read 'photos/.*' -write 'photos/uploads/.*'
+    threecchi key add -data /data -id MYKEY -secret SECRET -read '.*'
+    threecchi key list -data /data
+    threecchi key rm   -data /data ACCESS_KEY_ID
+
+Credentials are generated when -id/-secret are omitted and printed once.
+
+
 Development
 -----------
 

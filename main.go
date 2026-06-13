@@ -11,6 +11,21 @@ import (
 )
 
 func main() {
+	// management subcommands run instead of the server
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "key":
+			keyCmd(os.Args[2:])
+			return
+		case "config":
+			configCmd(os.Args[2:])
+			return
+		}
+	}
+	runServer()
+}
+
+func runServer() {
 	listen := flag.String("listen", ":9000", "listen address")
 	data := flag.String("data", "/data", "directory to serve")
 	minPart := flag.Int64("min-part-size", defaultMinPartSize,

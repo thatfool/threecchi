@@ -20,6 +20,9 @@ type server struct {
 	// minPartSize is the minimum size of a non-final multipart part,
 	// enforced at CompleteMultipartUpload like real S3. 0 disables it.
 	minPartSize int64
+	// region is what we report (HeadBucket, GetBucketLocation), loaded
+	// from stored config; SigV4 uses the client's scope region instead.
+	region string
 	// writeMu serializes write commits so conditional checks and
 	// renames/removes happen atomically.
 	writeMu sync.Mutex
@@ -29,7 +32,7 @@ type server struct {
 const defaultMinPartSize = 5 << 20
 
 func newServer(data string, st *store) *server {
-	return &server{data: data, st: st, minPartSize: defaultMinPartSize}
+	return &server{data: data, st: st, minPartSize: defaultMinPartSize, region: st.region()}
 }
 
 type apiError struct {
@@ -177,7 +180,8 @@ func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 // emptyMD5 is the ETag of a zero-byte body, used for directory markers.
 const emptyMD5 = `"d41d8cd98f00b204e9800998ecf8427e"`
 
-const bucketRegion = "us-east-1"
+// defaultRegion is the region reported when none is configured.
+const defaultRegion = "us-east-1"
 
 // bucketExists validates the name and checks the directory, writing the
 // appropriate error response if either fails.
@@ -214,7 +218,7 @@ func (s *server) headBucket(w http.ResponseWriter, r *http.Request, bucket strin
 	if !s.bucketExists(w, r, bucket) {
 		return
 	}
-	w.Header().Set("X-Amz-Bucket-Region", bucketRegion)
+	w.Header().Set("X-Amz-Bucket-Region", s.region)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -236,8 +240,8 @@ func (s *server) getBucketLocation(w http.ResponseWriter, r *http.Request, bucke
 	}
 	// S3 quirk: us-east-1 is reported as an empty LocationConstraint
 	var lc locationConstraint
-	if bucketRegion != "us-east-1" {
-		lc.Value = bucketRegion
+	if s.region != defaultRegion {
+		lc.Value = s.region
 	}
 	s.xml(w, lc)
 }

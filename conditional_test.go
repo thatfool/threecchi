@@ -103,7 +103,7 @@ func TestHeadBucket(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if reg := rec.Header().Get("X-Amz-Bucket-Region"); reg != bucketRegion {
+	if reg := rec.Header().Get("X-Amz-Bucket-Region"); reg != defaultRegion {
 		t.Errorf("X-Amz-Bucket-Region = %q", reg)
 	}
 

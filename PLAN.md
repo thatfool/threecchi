@@ -142,7 +142,12 @@ Version 0.3.0 Katachi:
    (HeadBucket, GetBucketLocation).
    6a. config CLI + API key storage in sqlite
    6b. SigV4 header verification and scope enforcement, anonymous mode flag
+       (read API key fresh from database for each request)
    6c. presigned query-string variant with expiry enforcement
+   For regex scope enforcement: We enforce regular expressions anchored at
+   both ends. For example the expressions "photos/", "/photos/", "^/photos/",
+   and "^/photos/$" should give the same results. In other words, we
+   normalize regular expressions.
 7. Wire-format hardening: aws-chunked decoding, streaming SigV4 payloads,
    unsigned-payload-with-trailer, checksum trailers. This unlocks real
    clients.
@@ -167,6 +172,9 @@ Version 0.3.0 Katachi:
    Client compatibility notes:
    - Verify that quoting with &#34; vs &quot; is ok
 
+   Convenience notes:
+   - Configuration changes require a server restart; there should be a way to
+     make it refresh from disk after a configuration change in the database
 
 When we start working on "not really necessary, but cool" features (see Future Ideas)
 -------------------------------------------------------------------------------------
