@@ -70,7 +70,7 @@ func TestPutAwsChunkedUnsigned(t *testing.T) {
 	s, dir := authedServer(t, nil, nil)
 
 	payload := "the real decoded object contents, framed as aws-chunked"
-	encoded := awsChunkedEncode(payload, map[string]string{"x-amz-checksum-crc32": "hQYrAg=="})
+	encoded := awsChunkedEncode(payload, map[string]string{"x-amz-checksum-crc32": crc32B64(payload)})
 
 	req := httptest.NewRequest("PUT", "http://threecchi.test/test-bucket/chunked.txt", strings.NewReader(encoded))
 	req.Header.Set("Content-Encoding", "aws-chunked")

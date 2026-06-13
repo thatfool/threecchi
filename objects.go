@@ -97,7 +97,12 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 		return "", "", false
 	}
 	h := md5.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), src)
+	cv := newChecksumValidator(r)
+	writers := []io.Writer{tmp, h}
+	if cv != nil && cv.algo != nil {
+		writers = append(writers, cv.algo)
+	}
+	_, err = io.Copy(io.MultiWriter(writers...), src)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -111,7 +116,19 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 		}
 		return "", "", false
 	}
-	return tmp.Name(), fmt.Sprintf(`"%x"`, h.Sum(nil)), true
+	md5sum := h.Sum(nil)
+	if cv != nil {
+		var trailers http.Header
+		if ts, ok := src.(interface{ Trailers() http.Header }); ok {
+			trailers = ts.Trailers() // available only after the body is fully read
+		}
+		if code, msg, vok := cv.validate(r, trailers, md5sum); !vok {
+			os.Remove(tmp.Name())
+			s.error(w, r, http.StatusBadRequest, code, msg)
+			return "", "", false
+		}
+	}
+	return tmp.Name(), fmt.Sprintf(`"%x"`, md5sum), true
 }
 
 // commitObject moves tmp into place, evaluating existence conditionals
