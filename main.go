@@ -30,6 +30,7 @@ func runServer() {
 	data := flag.String("data", "/data", "directory to serve")
 	minPart := flag.Int64("min-part-size", defaultMinPartSize,
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
+	anonymous := flag.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -57,8 +58,12 @@ func runServer() {
 
 	handler := newServer(*data, st)
 	handler.minPartSize = *minPart
+	handler.anonymous = *anonymous
 
-	log.Printf("threecchi %s: serving %s on %s", versionString(), *data, *listen)
+	if *anonymous {
+		log.Print("threecchi: WARNING anonymous mode, all requests accepted unsigned")
+	}
+	log.Printf("threecchi %s: serving %s on %s (region %s)", versionString(), *data, *listen, handler.region)
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,

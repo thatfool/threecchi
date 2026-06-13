@@ -29,6 +29,7 @@ Flags
 General operation:
     -listen :9000         listen address
     -data /data           directory to serve
+    -anonymous            disable auth, accept every request unsigned
     -version              print version and exit
 
 Feature flags:
@@ -54,12 +55,17 @@ Reading/writing Config values:
 API keys with read/write scopes (regular expressions matched against the
 "bucket/key" resource path; -read and -write are repeatable):
 
-    threecchi key add -data /data -read 'photos/.*' -write 'photos/uploads/.*'
+    threecchi key add -data /data -read 'photos(/.*)?' -write 'photos/uploads/.*'
     threecchi key add -data /data -id MYKEY -secret SECRET -read '.*'
     threecchi key list -data /data
     threecchi key rm   -data /data ACCESS_KEY_ID
 
 Credentials are generated when -id/-secret are omitted and printed once.
+
+For listing bucket contents, a read scope must match the name of the bucket
+without the trailing slash.
+
+For listing all buckets, a read scope must match the empty string.
 
 
 Development

@@ -23,6 +23,9 @@ type server struct {
 	// region is what we report (HeadBucket, GetBucketLocation), loaded
 	// from stored config; SigV4 uses the client's scope region instead.
 	region string
+	// anonymous disables SigV4 auth and scope enforcement; a development
+	// flag that accepts every request unsigned.
+	anonymous bool
 	// writeMu serializes write commits so conditional checks and
 	// renames/removes happen atomically.
 	writeMu sync.Mutex
@@ -46,6 +49,10 @@ type apiError struct {
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Server", serverHeader)
 	w.Header().Set("X-Amz-Request-Id", rand.Text())
+
+	if !s.authenticate(w, r) {
+		return
+	}
 
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {

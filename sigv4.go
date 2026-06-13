@@ -1,0 +1,209 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// SigV4 header authentication (AWS Signature Version 4, Authorization
+// header form). Here we verify the header signature over the declared
+// payload hash and enforce key scope.
+
+// credential is the parsed Credential scope, e.g.
+// AKID/20130524/us-east-1/s3/aws4_request.
+type credential struct {
+	accessKeyID string
+	date        string
+	region      string
+	service     string
+}
+
+// authenticate verifies the request and enforces the key's scope, writing
+// the appropriate S3 error and returning false on any failure. Anonymous
+// mode bypasses both.
+func (s *server) authenticate(w http.ResponseWriter, r *http.Request) bool {
+	if s.anonymous {
+		return true
+	}
+	if r.Header.Get("Authorization") == "" {
+		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
+		return false
+	}
+	key, code, msg := s.verifySigV4(r)
+	if code != "" {
+		status := http.StatusForbidden
+		if code == "AuthorizationHeaderMalformed" {
+			status = http.StatusBadRequest
+		}
+		s.error(w, r, status, code, msg)
+		return false
+	}
+	resource := strings.TrimPrefix(r.URL.Path, "/")
+	write := r.Method != http.MethodGet && r.Method != http.MethodHead
+	if !key.allows(write, resource) {
+		s.error(w, r, http.StatusForbidden, "AccessDenied", "the api key is not allowed to access this resource")
+		return false
+	}
+	return true
+}
+
+// verifySigV4 returns the matched key, or an S3 error code and message. The
+// signing key is derived with the region from the client's own credential
+// scope, never our configured one, so clients set to any region verify.
+func (s *server) verifySigV4(r *http.Request) (apiKey, string, string) {
+	cred, signedHeaders, providedSig, err := parseAuthHeader(r.Header.Get("Authorization"))
+	if err != nil {
+		return apiKey{}, "AuthorizationHeaderMalformed", err.Error()
+	}
+	key, ok := s.st.getAPIKey(cred.accessKeyID)
+	if !ok {
+		return apiKey{}, "InvalidAccessKeyId", "the access key id does not exist in our records"
+	}
+	amzDate := r.Header.Get("X-Amz-Date")
+	if amzDate == "" {
+		return apiKey{}, "AccessDenied", "missing X-Amz-Date header"
+	}
+
+	canonical := canonicalRequest(r, signedHeaders)
+	sts := stringToSign(amzDate, cred, canonical)
+	signing := deriveSigningKey(key.secret, cred)
+	expected := hex.EncodeToString(hmacSHA256(signing, sts))
+	if !hmac.Equal([]byte(expected), []byte(providedSig)) {
+		return apiKey{}, "SignatureDoesNotMatch", "the request signature we calculated does not match the signature you provided"
+	}
+	return key, "", ""
+}
+
+// parseAuthHeader splits "AWS4-HMAC-SHA256 Credential=.../...,SignedHeaders=...,Signature=...".
+func parseAuthHeader(h string) (credential, []string, string, error) {
+	const scheme = "AWS4-HMAC-SHA256 "
+	if !strings.HasPrefix(h, scheme) {
+		return credential{}, nil, "", fmt.Errorf("unsupported authorization scheme")
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(h[len(scheme):], ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			return credential{}, nil, "", fmt.Errorf("malformed authorization component %q", part)
+		}
+		fields[k] = v
+	}
+	credStr, sig := fields["Credential"], fields["Signature"]
+	if credStr == "" || fields["SignedHeaders"] == "" || sig == "" {
+		return credential{}, nil, "", fmt.Errorf("missing authorization component")
+	}
+	cs := strings.Split(credStr, "/")
+	if len(cs) != 5 || cs[4] != "aws4_request" {
+		return credential{}, nil, "", fmt.Errorf("malformed credential scope")
+	}
+	signed := strings.Split(fields["SignedHeaders"], ";")
+	sort.Strings(signed)
+	return credential{accessKeyID: cs[0], date: cs[1], region: cs[2], service: cs[3]}, signed, sig, nil
+}
+
+// canonicalRequest builds the AWS canonical request string. The payload
+// hash is taken verbatim from x-amz-content-sha256 (whatever the client
+// declared); validating it against the body is not yet implemented.
+func canonicalRequest(r *http.Request, signedHeaders []string) string {
+	payload := r.Header.Get("X-Amz-Content-Sha256")
+	if payload == "" {
+		payload = "UNSIGNED-PAYLOAD"
+	}
+	var headers strings.Builder
+	for _, h := range signedHeaders {
+		headers.WriteString(h)
+		headers.WriteByte(':')
+		headers.WriteString(headerValue(r, h))
+		headers.WriteByte('\n')
+	}
+	return strings.Join([]string{
+		r.Method,
+		uriEncode(r.URL.Path, false),
+		canonicalQuery(r.URL.Query()),
+		headers.String(),
+		strings.Join(signedHeaders, ";"),
+		payload,
+	}, "\n")
+}
+
+func stringToSign(amzDate string, cred credential, canonical string) string {
+	scope := cred.date + "/" + cred.region + "/" + cred.service + "/aws4_request"
+	sum := sha256.Sum256([]byte(canonical))
+	return "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(sum[:])
+}
+
+func deriveSigningKey(secret string, cred credential) []byte {
+	k := hmacSHA256([]byte("AWS4"+secret), cred.date)
+	k = hmacSHA256(k, cred.region)
+	k = hmacSHA256(k, cred.service)
+	return hmacSHA256(k, "aws4_request")
+}
+
+func hmacSHA256(key []byte, data string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(data))
+	return h.Sum(nil)
+}
+
+// headerValue returns the signed value of a header. host and content-length
+// live outside r.Header in Go and need special handling.
+func headerValue(r *http.Request, name string) string {
+	switch name {
+	case "host":
+		return r.Host
+	case "content-length":
+		if r.ContentLength >= 0 {
+			return strconv.FormatInt(r.ContentLength, 10)
+		}
+	}
+	vals := r.Header.Values(http.CanonicalHeaderKey(name))
+	for i := range vals {
+		vals[i] = strings.TrimSpace(vals[i])
+	}
+	return strings.Join(vals, ",")
+}
+
+// canonicalQuery sorts and re-encodes the query string per AWS rules.
+func canonicalQuery(q url.Values) string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		vals := append([]string(nil), q[k]...)
+		sort.Strings(vals)
+		for _, v := range vals {
+			parts = append(parts, uriEncode(k, true)+"="+uriEncode(v, true))
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// uriEncode percent-encodes per AWS SigV4: unreserved characters pass
+// through, everything else is encoded. In paths the slash is preserved; in
+// query components it is encoded.
+func uriEncode(s string, encodeSlash bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
+			c == '-', c == '.', c == '_', c == '~':
+			b.WriteByte(c)
+		case c == '/' && !encodeSlash:
+			b.WriteByte('/')
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}

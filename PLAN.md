@@ -175,6 +175,8 @@ Version 0.3.0 Katachi:
    Convenience notes:
    - Configuration changes require a server restart; there should be a way to
      make it refresh from disk after a configuration change in the database
+   - Listing all buckets: We don't support owners, therefore listing all buckets
+     is all-or-nothing. Look into options (filtering by read acl, etc.)
 
 When we start working on "not really necessary, but cool" features (see Future Ideas)
 -------------------------------------------------------------------------------------

@@ -33,6 +33,7 @@ func TestStoreConfigRegion(t *testing.T) {
 
 	// a freshly built server reads the stored region and reports it
 	s2 := newServer(dir, s.st)
+	s2.anonymous = true
 	rec := httptest.NewRecorder()
 	s2.ServeHTTP(rec, httptest.NewRequest("HEAD", "/test-bucket", nil))
 	if got := rec.Header().Get("X-Amz-Bucket-Region"); got != "eu-central-1" {

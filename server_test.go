@@ -33,7 +33,8 @@ func newServerForTest(t *testing.T, dir string) *server {
 	}
 	t.Cleanup(func() { st.Close() })
 	s := newServer(dir, st)
-	s.minPartSize = 0 // relaxed so multipart tests can use tiny parts
+	s.minPartSize = 0  // relaxed so multipart tests can use tiny parts
+	s.anonymous = true // most tests predate auth; sign-in is exercised in sigv4_test.go
 	return s
 }
 

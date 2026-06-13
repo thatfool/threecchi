@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"regexp"
 	"time"
 )
 
@@ -16,6 +17,22 @@ type apiKey struct {
 	read    []string
 	write   []string
 	created time.Time
+}
+
+// allows reports whether the key may perform a read or write on the given
+// "bucket/key" resource. Each scope pattern is a regex anchored over the
+// whole resource, so "photos/.*" grants the photos bucket but not "x/photos".
+func (k apiKey) allows(write bool, resource string) bool {
+	pats := k.read
+	if write {
+		pats = k.write
+	}
+	for _, p := range pats {
+		if re, err := regexp.Compile("^(?:" + p + ")$"); err == nil && re.MatchString(resource) {
+			return true
+		}
+	}
+	return false
 }
 
 // putAPIKey inserts a new key. The unique id makes it fail on a duplicate
