@@ -26,8 +26,12 @@ Verify:
 Flags
 -----
 
-    -listen :9000   listen address
-    -data /data     directory to serve
+General operation:
+    -listen :9000         listen address
+    -data /data           directory to serve
+
+Feature flags:
+    -min-part-size BYTES  minimum non-final multipart part size (default 5 MiB)
 
 
 Development

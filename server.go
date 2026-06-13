@@ -17,13 +17,19 @@ import (
 type server struct {
 	data string
 	st   *store
+	// minPartSize is the minimum size of a non-final multipart part,
+	// enforced at CompleteMultipartUpload like real S3. 0 disables it.
+	minPartSize int64
 	// writeMu serializes write commits so conditional checks and
 	// renames/removes happen atomically.
 	writeMu sync.Mutex
 }
 
+// defaultMinPartSize is S3's 5 MiB minimum for non-final multipart parts.
+const defaultMinPartSize = 5 << 20
+
 func newServer(data string, st *store) *server {
-	return &server{data: data, st: st}
+	return &server{data: data, st: st, minPartSize: defaultMinPartSize}
 }
 
 type apiError struct {
@@ -66,6 +72,17 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	q := r.URL.Query()
+	// multipart operations are selected by query string
+	if q.Has("uploads") && r.Method == http.MethodPost {
+		s.createMultipartUpload(w, r, bucket, key)
+		return
+	}
+	if id := q.Get("uploadId"); id != "" {
+		s.multipartByID(w, r, bucket, key, id)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		s.getObject(w, r, bucket, key)
@@ -178,6 +195,8 @@ func (s *server) bucketExists(w http.ResponseWriter, r *http.Request, bucket str
 func (s *server) bucketGet(w http.ResponseWriter, r *http.Request, bucket string) {
 	q := r.URL.Query()
 	switch {
+	case q.Has("uploads"):
+		s.listMultipartUploads(w, r, bucket)
 	case q.Has("location"):
 		s.getBucketLocation(w, r, bucket)
 	case q.Has("versioning"):

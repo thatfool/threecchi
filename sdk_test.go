@@ -267,6 +267,63 @@ func TestSDKBucketLifecycle(t *testing.T) {
 	}
 }
 
+func TestSDKMultipartUpload(t *testing.T) {
+	client := sdkClient(t)
+	ctx := t.Context()
+	const part1 = "the first chunk of the multipart object "
+	const part2 = "and the trailing chunk of the object"
+
+	created, err := client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("large/blob.dat"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var completed []types.CompletedPart
+	for i, body := range []string{part1, part2} {
+		n := int32(i + 1)
+		up, err := client.UploadPart(ctx, &s3.UploadPartInput{
+			Bucket:     aws.String("test-bucket"),
+			Key:        aws.String("large/blob.dat"),
+			UploadId:   created.UploadId,
+			PartNumber: aws.Int32(n),
+			Body:       strings.NewReader(body),
+		})
+		if err != nil {
+			t.Fatalf("upload part %d: %v", n, err)
+		}
+		completed = append(completed, types.CompletedPart{ETag: up.ETag, PartNumber: aws.Int32(n)})
+	}
+
+	done, err := client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:          aws.String("test-bucket"),
+		Key:             aws.String("large/blob.dat"),
+		UploadId:        created.UploadId,
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: completed},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.ETag == nil || !strings.HasSuffix(*done.ETag, `-2"`) {
+		t.Errorf("complete ETag = %v, want -2 suffix", done.ETag)
+	}
+
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"),
+		Key:    aws.String("large/blob.dat"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(out.Body)
+	out.Body.Close()
+	if string(got) != part1+part2 {
+		t.Errorf("multipart roundtrip mismatch: %q", got)
+	}
+}
+
 func TestSDKMetadata(t *testing.T) {
 	client := sdkClient(t)
 	ctx := t.Context()

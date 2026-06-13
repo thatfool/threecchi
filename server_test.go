@@ -32,7 +32,9 @@ func newServerForTest(t *testing.T, dir string) *server {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return newServer(dir, st)
+	s := newServer(dir, st)
+	s.minPartSize = 0 // relaxed so multipart tests can use tiny parts
+	return s
 }
 
 func doRequest(t *testing.T, s *server, method, target string) *httptest.ResponseRecorder {

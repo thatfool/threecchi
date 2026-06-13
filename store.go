@@ -35,7 +35,22 @@ CREATE TABLE IF NOT EXISTS objects (
 	user_meta    TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (bucket, key)
 );
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS uploads (
+	upload_id    TEXT    PRIMARY KEY,
+	bucket       TEXT    NOT NULL,
+	key          TEXT    NOT NULL,
+	initiated    INTEGER NOT NULL,
+	content_type TEXT    NOT NULL DEFAULT '',
+	user_meta    TEXT    NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS upload_parts (
+	upload_id   TEXT    NOT NULL,
+	part_number INTEGER NOT NULL,
+	etag        TEXT    NOT NULL,
+	size        INTEGER NOT NULL,
+	PRIMARY KEY (upload_id, part_number)
+);
+PRAGMA user_version = 2;
 `
 
 func openStore(data string) (*store, error) {
@@ -59,10 +74,12 @@ func (st *store) Close() error {
 	return st.db.Close()
 }
 
-// reconcile prunes rows whose backing file is gone or changed, and clears
-// upload temp files left behind by a crash. No hashing happens here.
+// reconcile prunes rows whose backing file is gone or changed, clears upload
+// temp files left behind by a crash, and removes part directories with no
+// matching upload row. No hashing happens here.
 func (st *store) reconcile() error {
 	os.RemoveAll(filepath.Join(st.data, ".threecchi", "tmp"))
+	st.sweepOrphanUploads()
 
 	rows, err := st.db.Query(`SELECT bucket, key, size, mtime FROM objects`)
 	if err != nil {
