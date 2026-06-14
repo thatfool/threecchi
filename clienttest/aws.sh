@@ -35,7 +35,7 @@ aws_run() {
 		"$AWSCLI_IMG" --endpoint-url "$ENDPOINT" "$@"
 }
 
-# --- buckets: create/list, GetBucketLocation us-east-1 quirk (TESTPLAN §7) ---
+# --- buckets: create/list ---
 aws_buckets() {
 	log "buckets"
 	out="$(aws_run s3api list-buckets --query 'Buckets[].Name' --output text)"
@@ -47,13 +47,14 @@ aws_buckets() {
 	assert_contains "$out" "testbucket" "created bucket appears in list-buckets"
 	assert_contains "$out" "copytarget" "second bucket appears in list-buckets"
 
+	# quirk we're emulating:
 	# us-east-1 is reported as an empty LocationConstraint -> aws prints "None"
 	out="$(aws_run s3api get-bucket-location --bucket testbucket --output text)"
 	assert_eq "$out" "None" "get-bucket-location is empty for us-east-1"
 }
 
 # --- objects: round-trip, empty object, special key, range, content-type +
-#     user metadata (TESTPLAN §6, and §4 range) ---
+#     user metadata  ---
 aws_objects() {
 	log "objects"
 	echo "hello threecchi" >"$WORK/hello.txt"
@@ -93,7 +94,7 @@ aws_objects() {
 	xfail_contains "$out" '"color": "blue"' "user metadata key is lowercased"
 }
 
-# --- listing: v1 + v2, delimiter, automatic pagination (TESTPLAN §5) ---
+# --- listing: v1 + v2, delimiter, automatic pagination ---
 aws_listing() {
 	log "listing"
 	for n in 1 2 3; do
@@ -115,7 +116,7 @@ aws_listing() {
 	assert_contains "$out" "page/" "delimiter yields a common prefix"
 }
 
-# --- copy: cross-bucket, and metadata-directive REPLACE (TESTPLAN §9) ---
+# --- copy: cross-bucket, and metadata-directive REPLACE ---
 aws_copy() {
 	log "copy"
 	aws_run s3 cp "s3://testbucket/hello.txt" "s3://copytarget/hello.txt" >/dev/null
@@ -130,7 +131,7 @@ aws_copy() {
 	assert_eq "$out" "text/plain" "metadata-directive REPLACE rewrites content-type"
 }
 
-# --- multipart: real big-file upload, plus an explicit abort (TESTPLAN §8) ---
+# --- multipart: real big-file upload, plus an explicit abort ---
 aws_multipart() {
 	log "multipart"
 	# >8MiB trips the cli multipart path: signed streaming chunks + trailers
@@ -153,7 +154,7 @@ aws_multipart() {
 	case "$out" in *"$uid"*) fail "aborted upload still listed";; *) ok "aborted upload is gone";; esac
 }
 
-# --- batch delete (TESTPLAN §10) ---
+# --- batch delete ---
 aws_batch_delete() {
 	log "batch delete"
 	out="$(aws_run s3api delete-objects --bucket testbucket \
@@ -162,7 +163,7 @@ aws_batch_delete() {
 	for n in 1 2 3; do assert_contains "$out" "page/$n.txt" "batch delete reports page/$n.txt"; done
 }
 
-# --- error paths (TESTPLAN §11) ---
+# --- error paths ---
 aws_errors() {
 	log "errors"
 	if aws_run s3api head-object --bucket testbucket --key nope 2>/dev/null; then
@@ -175,15 +176,16 @@ aws_errors() {
 	assert_contains "$err" "NoSuchBucket" "missing bucket gives NoSuchBucket"
 }
 
-# --- auth edges: region divergence, scope denial, presigned URL (TESTPLAN §1) ---
+# --- auth edges: region divergence, scope denial, presigned URL ---
 aws_auth() {
 	log "auth"
-	# a client pinned to another region must still verify (we sign with the
-	# client's scope region, not ours)
+	# INTENTIONAL DIVERGENCE: we verify with the client's scope region
+	# and never enforce ours, so any-region clients work. Real S3 rejects a
+	# region mismatch with AuthorizationHeaderMalformed (400); threecchi accepts.
 	if AWS_REGION=eu-central-1 aws_run s3 ls "s3://testbucket/" >/dev/null 2>&1; then
-		ok "request from a eu-central-1 client verifies against us-east-1 server"
+		diverge "eu-central-1 client accepted against us-east-1 server (real S3 rejects: AuthorizationHeaderMalformed)"
 	else
-		fail "cross-region client failed to verify"
+		fail "cross-region client rejected (region enforcement crept in?)"
 	fi
 
 	# the read-only key may read but not write
@@ -208,7 +210,7 @@ aws_auth() {
 	assert_eq "$(curl_code "$url")" "403" "expired presigned URL is refused"
 }
 
-# --- teardown: rb --force empties then removes (TESTPLAN §7) ---
+# --- teardown: rb --force empties then removes ---
 aws_teardown() {
 	log "bucket teardown"
 	aws_run s3 rb "s3://testbucket" --force >/dev/null

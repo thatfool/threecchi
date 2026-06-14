@@ -31,12 +31,18 @@ CURL_IMG="docker.io/curlimages/curl:latest"
 # Result counters. Assertions are soft: a failure is shown and counted but
 # the run continues, so one pass reports every failure. die() stays fatal and
 # is reserved for infrastructure that makes further testing pointless.
-PASS=0 FAIL=0 XFAIL=0 XPASS=0
+PASS=0 FAIL=0 DIVERGE=0 XFAIL=0 XPASS=0
 
 log()  { printf '\033[36m=== %s\033[0m\n' "$*" >&2; }
 ok()   { PASS=$((PASS + 1)); printf '\033[32mok    %s\033[0m\n' "$*" >&2; }
 fail() { FAIL=$((FAIL + 1)); printf '\033[31mFAIL  %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mFATAL %s\033[0m\n' "$*" >&2; exit 1; }
+
+# diverge records behavior we ship that intentionally differs from S3 — by
+# design, not a bug. Loud magenta marker, counted on its own, never fails the
+# run. The point is visibility: if the plan revisits a divergence, these lines
+# are the inventory, never buried under a green ok.
+diverge() { DIVERGE=$((DIVERGE + 1)); printf '\033[1;35mDIVERGE %s\033[0m\n' "$*" >&2; }
 
 # helpers return 0 so a failure never trips `set -e`; the tally carries the result
 assert_contains() { # haystack needle msg
@@ -50,9 +56,9 @@ assert_eq() { # actual expected msg
 	if [ "$1" = "$2" ]; then ok "$3"; else fail "$3 (got '$1' want '$2')"; fi
 }
 
-# xfail asserts behavior we knowingly diverge from S3 on: a failure is the
-# expected outcome (shown as XFAIL, not counted against the run), while an
-# unexpected pass (XPASS) is flagged so a since-fixed divergence gets noticed.
+# xfail is for a divergence we consider a gap to fix (unlike diverge, which we
+# defend): it asserts the S3 behavior, so a failure is the expected XFAIL and
+# an unexpected pass (XPASS) flags that the gap was closed and the xfail can go.
 xfail_contains() { # haystack needle msg
 	case "$1" in
 		*"$2"*) XPASS=$((XPASS + 1)); printf '\033[33mXPASS %s (now passes — retire the xfail?)\033[0m\n' "$3" >&2 ;;
@@ -63,8 +69,10 @@ xfail_contains() { # haystack needle msg
 # summary prints the tally and returns nonzero only on unexpected (hard)
 # failures; known divergences never fail the run.
 summary() {
-	printf '\033[36m=== %d passed, %d failed, %d known-divergence ===\033[0m\n' "$PASS" "$FAIL" "$XFAIL" >&2
-	[ "$XPASS" -gt 0 ] && printf '\033[33m%d xfail(s) unexpectedly passed — review\033[0m\n' "$XPASS" >&2
+	printf '\033[36m=== %d passed, %d failed, %d by-design divergence, %d xfail ===\033[0m\n' \
+		"$PASS" "$FAIL" "$DIVERGE" "$XFAIL" >&2
+	[ "$DIVERGE" -gt 0 ] && printf '\033[1;35m%d intentional divergence(s) from S3 — revisit if the plan changes\033[0m\n' "$DIVERGE" >&2
+	[ "$XPASS" -gt 0 ] && printf '\033[33m%d xfail(s) unexpectedly passed — retire them\033[0m\n' "$XPASS" >&2
 	[ "$FAIL" -eq 0 ]
 }
 
