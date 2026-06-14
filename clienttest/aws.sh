@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CLI compatibility tests. Drives the aws cli (in a container, virtual
-# hosted) through the core object lifecycle against a running harness.
+# hosted) across the object lifecycle and edges it can reach.
 # Assumes bring_up has already run; invoke standalone after `make clienttest-up`
 # or let run.sh source it.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -8,70 +8,132 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 AWSCLI_IMG="docker.io/amazon/aws-cli:latest"
 AWSCFG="$TMP/aws"   # generated aws config, mounted read-only into the cli
 
-# aws_setup writes the cli config. Forcing virtual-hosted addressing keeps
-# the test honest; "auto" would also pick it for these DNS-safe names.
+# a read-only key (write scope matches nothing) for scope-enforcement tests
+RO_AKID="threecchireadonly"
+RO_SECRET="threecchireadonlysecretkey012345"
+
+# aws_setup writes the cli config and provisions the read-only key. Forcing
+# virtual-hosted addressing keeps the test honest; "auto" would also pick it
+# for these DNS-safe names.
 aws_setup() {
 	mkdir -p "$AWSCFG"
 	printf '[default]\ns3 =\n    addressing_style = virtual\n' >"$AWSCFG/config"
+	provision_key "$RO_AKID" "$RO_SECRET" '.*' 'denied/.*'
 }
 
-# aws_run invokes the aws cli in a throwaway container on the test network,
-# pointed at the server with virtual-hosted addressing.
+# aws_run invokes the aws cli in a throwaway container on the test network.
+# AWS_AKID/AWS_SECRET/AWS_REGION may be overridden per call (scope and region
+# tests); they default to the full-scope key and us-east-1.
 aws_run() {
 	podman run --rm --network "$NET" \
-		-e AWS_ACCESS_KEY_ID="$AKID" \
-		-e AWS_SECRET_ACCESS_KEY="$SECRET" \
-		-e AWS_DEFAULT_REGION=us-east-1 \
+		-e AWS_ACCESS_KEY_ID="${AWS_AKID:-$AKID}" \
+		-e AWS_SECRET_ACCESS_KEY="${AWS_SECRET:-$SECRET}" \
+		-e AWS_DEFAULT_REGION="${AWS_REGION:-us-east-1}" \
 		-e AWS_CONFIG_FILE=/aws/config \
 		-v "$AWSCFG":/aws:ro \
 		-v "$WORK":/work \
 		"$AWSCLI_IMG" --endpoint-url "$ENDPOINT" "$@"
 }
 
-aws_suite() {
-	log "8a aws cli suite"
-	aws_setup
-
-	# --- service root: list buckets (no subdomain -> s3.local) ---
+# --- buckets: create/list, GetBucketLocation us-east-1 quirk (TESTPLAN §7) ---
+aws_buckets() {
+	log "buckets"
 	out="$(aws_run s3api list-buckets --query 'Buckets[].Name' --output text)"
 	assert_eq "${out:-}" "" "list-buckets is initially empty"
 
-	# --- create + list buckets ---
 	aws_run s3 mb "s3://testbucket" >/dev/null
 	aws_run s3 mb "s3://copytarget" >/dev/null
 	out="$(aws_run s3api list-buckets --query 'Buckets[].Name' --output text)"
 	assert_contains "$out" "testbucket" "created bucket appears in list-buckets"
 	assert_contains "$out" "copytarget" "second bucket appears in list-buckets"
 
-	# --- put + get a small object, content round-trips ---
+	# us-east-1 is reported as an empty LocationConstraint -> aws prints "None"
+	out="$(aws_run s3api get-bucket-location --bucket testbucket --output text)"
+	assert_eq "$out" "None" "get-bucket-location is empty for us-east-1"
+}
+
+# --- objects: round-trip, empty object, special key, range, content-type +
+#     user metadata (TESTPLAN §6, and §4 range) ---
+aws_objects() {
+	log "objects"
 	echo "hello threecchi" >"$WORK/hello.txt"
 	aws_run s3 cp /work/hello.txt "s3://testbucket/hello.txt" >/dev/null
 	aws_run s3 cp "s3://testbucket/hello.txt" /work/hello.out >/dev/null
 	assert_eq "$(cat "$WORK/hello.out")" "hello threecchi" "small object round-trips"
 
-	# --- head-object reports size and a quoted md5 etag ---
 	out="$(aws_run s3api head-object --bucket testbucket --key hello.txt)"
 	assert_contains "$out" '"ContentLength": 16' "head-object reports content length"
 	assert_contains "$out" "ETag" "head-object reports an etag"
 
-	# --- list-objects-v2 ---
-	out="$(aws_run s3api list-objects-v2 --bucket testbucket --query 'Contents[].Key' --output text)"
-	assert_contains "$out" "hello.txt" "list-objects-v2 shows the key"
+	# zero-byte object: empty-md5 etag
+	aws_run s3api put-object --bucket testbucket --key empty >/dev/null
+	out="$(aws_run s3api head-object --bucket testbucket --key empty --query ETag --output text)"
+	assert_eq "$out" '"d41d8cd98f00b204e9800998ecf8427e"' "empty object has the empty-md5 etag"
 
-	# --- prefixes / delimiter (folder semantics) ---
-	echo a >"$WORK/a.txt"
-	aws_run s3 cp /work/a.txt "s3://testbucket/photos/a.txt" >/dev/null
+	# key with a space exercises path encoding on the wire
+	echo spaced >"$WORK/spaced.txt"
+	aws_run s3 cp /work/spaced.txt "s3://testbucket/with space.txt" >/dev/null
+	aws_run s3 cp "s3://testbucket/with space.txt" /work/spaced.out >/dev/null
+	assert_eq "$(cat "$WORK/spaced.out")" "spaced" "key with a space round-trips"
+
+	# ranged GET: bytes 0-4 of "hello threecchi" is "hello"
+	aws_run s3api get-object --bucket testbucket --key hello.txt \
+		--range bytes=0-4 /work/range.out >/dev/null
+	assert_eq "$(cat "$WORK/range.out")" "hello" "ranged GET returns the requested slice"
+
+	# explicit content-type and user metadata survive a round-trip
+	echo '{}' >"$WORK/meta.json"
+	aws_run s3api put-object --bucket testbucket --key meta.json --body /work/meta.json \
+		--content-type application/json --metadata color=blue >/dev/null
+	out="$(aws_run s3api head-object --bucket testbucket --key meta.json)"
+	assert_contains "$out" '"ContentType": "application/json"' "content-type is stored"
+	assert_contains "$out" '"blue"' "user metadata value round-trips"
+	# known divergence: Go's http.Header canonicalizes x-amz-meta-color so the
+	# key returns as "Color"; real S3 lowercases it. Asserts the S3 behavior.
+	xfail_contains "$out" '"color": "blue"' "user metadata key is lowercased"
+}
+
+# --- listing: v1 + v2, delimiter, automatic pagination (TESTPLAN §5) ---
+aws_listing() {
+	log "listing"
+	for n in 1 2 3; do
+		echo "$n" >"$WORK/p$n"
+		aws_run s3 cp "/work/p$n" "s3://testbucket/page/$n.txt" >/dev/null
+	done
+
+	out="$(aws_run s3api list-objects --bucket testbucket --prefix page/ \
+		--query 'Contents[].Key' --output text)"           # v1
+	assert_contains "$out" "page/1.txt" "list-objects v1 returns keys"
+
+	# --page-size 1 forces the cli to follow continuation tokens
+	out="$(aws_run s3api list-objects-v2 --bucket testbucket --prefix page/ \
+		--page-size 1 --query 'Contents[].Key' --output text)"
+	for n in 1 2 3; do assert_contains "$out" "page/$n.txt" "paginated v2 yields page/$n.txt"; done
+
 	out="$(aws_run s3api list-objects-v2 --bucket testbucket --delimiter / \
 		--query 'CommonPrefixes[].Prefix' --output text)"
-	assert_contains "$out" "photos/" "delimiter yields a common prefix"
+	assert_contains "$out" "page/" "delimiter yields a common prefix"
+}
 
-	# --- server-side copy across buckets (vhost on both ends) ---
+# --- copy: cross-bucket, and metadata-directive REPLACE (TESTPLAN §9) ---
+aws_copy() {
+	log "copy"
 	aws_run s3 cp "s3://testbucket/hello.txt" "s3://copytarget/hello.txt" >/dev/null
 	aws_run s3 cp "s3://copytarget/hello.txt" /work/copied.out >/dev/null
 	assert_eq "$(cat "$WORK/copied.out")" "hello threecchi" "server-side copy round-trips"
 
-	# --- multipart upload: a >8MiB file trips the aws cli multipart path,
-	#     exercising signed streaming chunks + checksum trailers ---
+	# REPLACE swaps the content-type in place (copy-to-self requires it)
+	aws_run s3api copy-object --bucket testbucket --key meta.json \
+		--copy-source testbucket/meta.json --metadata-directive REPLACE \
+		--content-type text/plain >/dev/null
+	out="$(aws_run s3api head-object --bucket testbucket --key meta.json --query ContentType --output text)"
+	assert_eq "$out" "text/plain" "metadata-directive REPLACE rewrites content-type"
+}
+
+# --- multipart: real big-file upload, plus an explicit abort (TESTPLAN §8) ---
+aws_multipart() {
+	log "multipart"
+	# >8MiB trips the cli multipart path: signed streaming chunks + trailers
 	head -c 20971520 /dev/urandom >"$WORK/big.bin"
 	aws_run s3 cp /work/big.bin "s3://testbucket/big.bin" >/dev/null
 	aws_run s3 cp "s3://testbucket/big.bin" /work/big.out >/dev/null
@@ -81,23 +143,97 @@ aws_suite() {
 	out="$(aws_run s3api head-object --bucket testbucket --key big.bin --query ETag --output text)"
 	assert_contains "$out" "-" "multipart etag carries the -N part suffix"
 
-	# --- delete object, then it is gone ---
-	aws_run s3 rm "s3://testbucket/hello.txt" >/dev/null
-	if aws_run s3api head-object --bucket testbucket --key hello.txt >/dev/null 2>&1; then
-		die "deleted object still present"
-	fi
-	ok "deleted object is gone"
+	# initiate then abort: the upload must appear, then vanish
+	uid="$(aws_run s3api create-multipart-upload --bucket testbucket --key aborted.bin \
+		--query UploadId --output text)"
+	out="$(aws_run s3api list-multipart-uploads --bucket testbucket --query 'Uploads[].UploadId' --output text)"
+	assert_contains "$out" "$uid" "in-flight upload is listed"
+	aws_run s3api abort-multipart-upload --bucket testbucket --key aborted.bin --upload-id "$uid" >/dev/null
+	out="$(aws_run s3api list-multipart-uploads --bucket testbucket --query 'Uploads[].UploadId' --output text)"
+	case "$out" in *"$uid"*) fail "aborted upload still listed";; *) ok "aborted upload is gone";; esac
+}
 
-	# --- bucket teardown: rb --force empties then removes ---
+# --- batch delete (TESTPLAN §10) ---
+aws_batch_delete() {
+	log "batch delete"
+	out="$(aws_run s3api delete-objects --bucket testbucket \
+		--delete 'Objects=[{Key=page/1.txt},{Key=page/2.txt},{Key=page/3.txt}],Quiet=false' \
+		--query 'Deleted[].Key' --output text)"
+	for n in 1 2 3; do assert_contains "$out" "page/$n.txt" "batch delete reports page/$n.txt"; done
+}
+
+# --- error paths (TESTPLAN §11) ---
+aws_errors() {
+	log "errors"
+	if aws_run s3api head-object --bucket testbucket --key nope 2>/dev/null; then
+		fail "head of a missing key succeeded"
+	else
+		ok "missing key gives an error"
+	fi
+	# "nobucket" is aliased (resolvable) but never created
+	err="$(aws_run s3 ls "s3://nobucket/" 2>&1 || true)"
+	assert_contains "$err" "NoSuchBucket" "missing bucket gives NoSuchBucket"
+}
+
+# --- auth edges: region divergence, scope denial, presigned URL (TESTPLAN §1) ---
+aws_auth() {
+	log "auth"
+	# a client pinned to another region must still verify (we sign with the
+	# client's scope region, not ours)
+	if AWS_REGION=eu-central-1 aws_run s3 ls "s3://testbucket/" >/dev/null 2>&1; then
+		ok "request from a eu-central-1 client verifies against us-east-1 server"
+	else
+		fail "cross-region client failed to verify"
+	fi
+
+	# the read-only key may read but not write
+	if AWS_AKID="$RO_AKID" AWS_SECRET="$RO_SECRET" \
+		aws_run s3api head-object --bucket testbucket --key hello.txt >/dev/null 2>&1; then
+		ok "read-only key can read"
+	else
+		fail "read-only key was denied a read"
+	fi
+	if AWS_AKID="$RO_AKID" AWS_SECRET="$RO_SECRET" \
+		aws_run s3 cp /work/hello.txt "s3://testbucket/ro.txt" >/dev/null 2>&1; then
+		fail "read-only key was allowed to write"
+	else
+		ok "read-only key is denied a write"
+	fi
+
+	# presigned GET: a valid URL serves the object, an expired one is refused
+	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 120)"
+	assert_eq "$(curl_body "$url")" "hello threecchi" "presigned GET serves the object"
+	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 1)"
+	sleep 2
+	assert_eq "$(curl_code "$url")" "403" "expired presigned URL is refused"
+}
+
+# --- teardown: rb --force empties then removes (TESTPLAN §7) ---
+aws_teardown() {
+	log "bucket teardown"
 	aws_run s3 rb "s3://testbucket" --force >/dev/null
 	aws_run s3 rb "s3://copytarget" --force >/dev/null
 	out="$(aws_run s3api list-buckets --query 'Buckets[].Name' --output text)"
 	assert_eq "${out:-}" "" "buckets removed after rb --force"
+}
 
+aws_suite() {
+	log "aws cli suite"
+	aws_setup
+	aws_buckets
+	aws_objects
+	aws_listing
+	aws_copy
+	aws_multipart
+	aws_batch_delete
+	aws_errors
+	aws_auth
+	aws_teardown
 }
 
 # run when executed directly, not when sourced by run.sh (an if, so the
 # false case still returns 0 and does not trip `set -e` in the sourcing script)
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 	aws_suite
+	summary
 fi

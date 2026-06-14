@@ -14,7 +14,10 @@ IMG="threecchi:clienttest"
 SERVER="threecchi-server"
 VOL="threecchi-clienttest-data"
 HOSTNAME_CFG="s3.local"
-BUCKETS=(testbucket copytarget)
+# Every addressable bucket needs a DNS alias (no wildcard DNS). "nobucket" is
+# aliased but never created, so it is reachable and returns NoSuchBucket —
+# the only way to test that response under virtual-hosted addressing.
+BUCKETS=(testbucket copytarget nobucket)
 
 # Test credentials, provisioned with full scope into the server's database.
 AKID="threecchitestkeyid"
@@ -25,19 +28,44 @@ ENDPOINT="http://$HOSTNAME_CFG:9000"
 # minimal image for the client-agnostic readiness probe
 CURL_IMG="docker.io/curlimages/curl:latest"
 
-log()  { printf '\033[36m=== %s\033[0m\n' "$*" >&2; }
-ok()   { printf '\033[32mok  %s\033[0m\n' "$*" >&2; }
-die()  { printf '\033[31mFAIL %s\033[0m\n' "$*" >&2; exit 1; }
+# Result counters. Assertions are soft: a failure is shown and counted but
+# the run continues, so one pass reports every failure. die() stays fatal and
+# is reserved for infrastructure that makes further testing pointless.
+PASS=0 FAIL=0 XFAIL=0 XPASS=0
 
+log()  { printf '\033[36m=== %s\033[0m\n' "$*" >&2; }
+ok()   { PASS=$((PASS + 1)); printf '\033[32mok    %s\033[0m\n' "$*" >&2; }
+fail() { FAIL=$((FAIL + 1)); printf '\033[31mFAIL  %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31mFATAL %s\033[0m\n' "$*" >&2; exit 1; }
+
+# helpers return 0 so a failure never trips `set -e`; the tally carries the result
 assert_contains() { # haystack needle msg
 	case "$1" in
 		*"$2"*) ok "$3" ;;
-		*) printf '%s\n' "$1" >&2; die "$3 (missing: $2)" ;;
+		*) fail "$3 (missing: $2)"; printf '  in: %s\n' "$1" >&2 ;;
 	esac
 }
 
 assert_eq() { # actual expected msg
-	[ "$1" = "$2" ] && ok "$3" || die "$3 (got '$1' want '$2')"
+	if [ "$1" = "$2" ]; then ok "$3"; else fail "$3 (got '$1' want '$2')"; fi
+}
+
+# xfail asserts behavior we knowingly diverge from S3 on: a failure is the
+# expected outcome (shown as XFAIL, not counted against the run), while an
+# unexpected pass (XPASS) is flagged so a since-fixed divergence gets noticed.
+xfail_contains() { # haystack needle msg
+	case "$1" in
+		*"$2"*) XPASS=$((XPASS + 1)); printf '\033[33mXPASS %s (now passes — retire the xfail?)\033[0m\n' "$3" >&2 ;;
+		*) XFAIL=$((XFAIL + 1)); printf '\033[33mXFAIL %s (known divergence)\033[0m\n' "$3" >&2 ;;
+	esac
+}
+
+# summary prints the tally and returns nonzero only on unexpected (hard)
+# failures; known divergences never fail the run.
+summary() {
+	printf '\033[36m=== %d passed, %d failed, %d known-divergence ===\033[0m\n' "$PASS" "$FAIL" "$XFAIL" >&2
+	[ "$XPASS" -gt 0 ] && printf '\033[33m%d xfail(s) unexpectedly passed — review\033[0m\n' "$XPASS" >&2
+	[ "$FAIL" -eq 0 ]
 }
 
 # preflight aborts early with a useful hint if podman is not reachable
@@ -53,6 +81,19 @@ server_aliases() {
 	printf '%s\n' "${a[@]}"
 }
 
+# provision_key adds an api key (id secret read write) to the server database.
+# Tolerates a key left from a previous run. The server reads keys fresh per
+# request, so this works before or after the server starts.
+provision_key() {
+	podman run --rm -v "$VOL":/data "$IMG" key add \
+		-id "$1" -secret "$2" -read "$3" -write "$4" >/dev/null 2>&1 || true
+}
+
+# curl_code / curl_body issue a raw HTTP GET from a container on the test
+# network — used to follow presigned URLs and probe status codes directly.
+curl_code() { podman run --rm --network "$NET" "$CURL_IMG" -s -o /dev/null -w '%{http_code}' "$1"; }
+curl_body() { podman run --rm --network "$NET" "$CURL_IMG" -s "$1"; }
+
 bring_up() {
 	preflight
 	log "building image $IMG"
@@ -63,9 +104,7 @@ bring_up() {
 
 	log "provisioning hostname and api key"
 	podman run --rm -v "$VOL":/data "$IMG" config set hostname "$HOSTNAME_CFG" >/dev/null
-	# tolerate a key left over from a previous run
-	podman run --rm -v "$VOL":/data "$IMG" key add \
-		-id "$AKID" -secret "$SECRET" -read '.*' -write '.*' >/dev/null 2>&1 || true
+	provision_key "$AKID" "$SECRET" '.*' '.*'
 
 	mkdir -p "$WORK"
 

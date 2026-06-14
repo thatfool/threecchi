@@ -9,4 +9,5 @@ source "$here/aws.sh"
 trap tear_down EXIT
 bring_up
 aws_suite
-log "all client tests passed"
+# summary exits nonzero on hard failures (known divergences do not count)
+summary
