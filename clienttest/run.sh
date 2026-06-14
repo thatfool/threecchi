@@ -6,10 +6,12 @@ source "$here/lib.sh"
 # when sourced
 source "$here/aws.sh"
 source "$here/tofu.sh"
+source "$here/rclone.sh"
 
 trap tear_down EXIT
 bring_up
 aws_suite
 tofu_suite
+rclone_suite
 # summary exits nonzero on hard failures (known divergences do not count)
 summary
