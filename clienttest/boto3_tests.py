@@ -7,6 +7,7 @@ bash wrapper can tell a clean finish from a mid-script crash.
 
 import os
 import sys
+import urllib.parse
 import urllib.request
 
 import boto3
@@ -92,6 +93,86 @@ try:
     out(data == b"hello boto3", "SDK-generated presigned GET serves the object")
 except Exception as e:
     out(False, f"presigned GET failed: {e}")
+
+# presigned PUT: upload through a signed URL, then read it back
+put_url = s3.generate_presigned_url(
+    "put_object", Params={"Bucket": BUCKET, "Key": "presigned.txt"}, ExpiresIn=120)
+try:
+    urllib.request.urlopen(
+        urllib.request.Request(put_url, data=b"via presigned put", method="PUT"), timeout=10)
+    back = s3.get_object(Bucket=BUCKET, Key="presigned.txt")["Body"].read()
+    out(back == b"via presigned put", "presigned PUT stores the object")
+except Exception as e:
+    out(False, f"presigned PUT failed: {e}")
+
+# conditional GET: assert on status, since ServeContent returns a bare 304/412
+etag = s3.head_object(Bucket=BUCKET, Key="hello.txt")["ETag"]
+try:
+    s3.get_object(Bucket=BUCKET, Key="hello.txt", IfNoneMatch=etag)
+    out(False, "If-None-Match on a matching object should not return a body")
+except ClientError as e:
+    st = e.response["ResponseMetadata"]["HTTPStatusCode"]
+    out(st == 304, f"If-None-Match match -> 304 (got {st})")
+try:
+    s3.get_object(Bucket=BUCKET, Key="hello.txt", IfMatch='"deadbeef"')
+    out(False, "If-Match mismatch should raise")
+except ClientError as e:
+    st = e.response["ResponseMetadata"]["HTTPStatusCode"]
+    out(st == 412, f"If-Match mismatch -> 412 (got {st})")
+
+# encoding-type=url returns percent-encoded keys (botocore does not decode
+# them); confirm a key with spaces and non-ASCII encodes and decodes cleanly
+weird = "wéird key.txt"
+s3.put_object(Bucket=BUCKET, Key=weird, Body=b"w")
+raw = [o["Key"] for o in s3.list_objects_v2(
+    Bucket=BUCKET, Prefix="wéird", EncodingType="url").get("Contents", [])]
+decoded = [urllib.parse.unquote(k) for k in raw]
+out(weird in decoded, f"encoding-type=url round-trips a special key (raw={raw})")
+
+# CopyObject: a self-copy needs REPLACE; a default COPY inherits source metadata
+s3.put_object(Bucket=BUCKET, Key="orig.bin", Body=b"x",
+              ContentType="application/json", Metadata={"origin": "src"})
+try:
+    s3.copy_object(Bucket=BUCKET, Key="orig.bin", CopySource={"Bucket": BUCKET, "Key": "orig.bin"})
+    out(False, "self-copy without REPLACE should raise")
+except ClientError as e:
+    out(code(e) == "InvalidRequest", f"self-copy without REPLACE -> InvalidRequest (got {code(e)})")
+s3.copy_object(Bucket=BUCKET, Key="copy.bin", CopySource={"Bucket": BUCKET, "Key": "orig.bin"})
+hc = s3.head_object(Bucket=BUCKET, Key="copy.bin")
+out(hc.get("ContentType") == "application/json" and hc.get("Metadata", {}).get("origin") == "src",
+    f"COPY inherits source metadata (ct={hc.get('ContentType')}, meta={hc.get('Metadata')})")
+
+# multipart upload preserves the content-type and metadata set at create time
+mp = s3.create_multipart_upload(
+    Bucket=BUCKET, Key="mp.bin", ContentType="text/csv", Metadata={"phase": "mp"})
+part = s3.upload_part(
+    Bucket=BUCKET, Key="mp.bin", UploadId=mp["UploadId"], PartNumber=1, Body=b"multipart body")
+s3.complete_multipart_upload(
+    Bucket=BUCKET, Key="mp.bin", UploadId=mp["UploadId"],
+    MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]})
+hm = s3.head_object(Bucket=BUCKET, Key="mp.bin")
+out(hm.get("ContentType") == "text/csv" and hm.get("Metadata", {}).get("phase") == "mp",
+    f"multipart preserves create-time metadata (ct={hm.get('ContentType')}, meta={hm.get('Metadata')})")
+
+# batch delete: quiet mode suppresses the Deleted list; a bad key errors per-key
+for k in ("q1", "q2"):
+    s3.put_object(Bucket=BUCKET, Key=k, Body=b"x")
+quiet = s3.delete_objects(
+    Bucket=BUCKET, Delete={"Objects": [{"Key": "q1"}, {"Key": "q2"}], "Quiet": True})
+out(not quiet.get("Deleted"), f"quiet batch delete suppresses the Deleted list (got {quiet.get('Deleted')})")
+mixed = s3.delete_objects(
+    Bucket=BUCKET, Delete={"Objects": [{"Key": "hello.txt"}, {"Key": "../escape"}]})
+deleted = {d["Key"] for d in mixed.get("Deleted", [])}
+errors = {e["Key"]: e["Code"] for e in mixed.get("Errors", [])}
+out("hello.txt" in deleted and errors.get("../escape") == "InvalidArgument",
+    f"batch delete reports per-key errors (deleted={deleted}, errors={errors})")
+
+# subresource probes clients make on connect
+ver = s3.get_bucket_versioning(Bucket=BUCKET)
+out("Status" not in ver, "get_bucket_versioning reports unversioned (no Status)")
+hb = s3.head_bucket(Bucket=BUCKET)
+region = hb["ResponseMetadata"]["HTTPHeaders"].get("x-amz-bucket-region")
+out(region == "us-east-1", f"head_bucket returns the region header (got {region})")
 
 # deleting a non-empty bucket must be refused
 try:

@@ -103,6 +103,15 @@ aws_objects() {
 	aws_run s3 cp "s3://testbucket/overwrite.txt" /work/ov.out >/dev/null
 	assert_eq "$(cat "$WORK/ov.out")" "two two" "overwrite replaces object content"
 	if [ "$etag1" != "$etag2" ]; then ok "overwrite changes the etag"; else fail "overwrite did not change the etag ($etag1)"; fi
+
+	# directory marker: a key ending in "/" with an empty body, listed as a
+	# folder and served with the conventional content type
+	aws_run s3api put-object --bucket testbucket --key "folder/" >/dev/null
+	out="$(aws_run s3api list-objects-v2 --bucket testbucket --prefix folder/ \
+		--query 'Contents[].Key' --output text)"
+	assert_contains "$out" "folder/" "directory marker is listed"
+	out="$(aws_run s3api head-object --bucket testbucket --key "folder/" --query ContentType --output text)"
+	assert_eq "$out" "application/x-directory" "directory marker reports the x-directory content-type"
 }
 
 # --- listing: v1 + v2, delimiter, automatic pagination ---
