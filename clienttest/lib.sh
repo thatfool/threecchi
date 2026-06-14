@@ -27,6 +27,9 @@ SECRET="threecchitestsecretkey0123456789"
 ENDPOINT="http://$HOSTNAME_CFG:9000"
 # minimal image for the client-agnostic readiness probe
 CURL_IMG="docker.io/curlimages/curl:latest"
+# alpine for small chores in the data volume (creating a bucket dir, staging a
+# lock file); arch-native, no emulation
+ALPINE_IMG="docker.io/library/alpine:3"
 
 # Result counters. Assertions are soft: a failure is shown and counted but
 # the run continues, so one pass reports every failure. die() stays fatal and
@@ -95,6 +98,23 @@ server_aliases() {
 provision_key() {
 	podman run --rm -v "$VOL":/data "$IMG" key add \
 		-id "$1" -secret "$2" -read "$3" -write "$4" >/dev/null 2>&1 || true
+}
+
+# platform_flag echoes "--platform linux/<arch>" for an already-pulled image,
+# so reusing a cached cross-arch image (e.g. alpine, pulled amd64 by the tofu
+# wrapper build) does not trip podman's platform-mismatch warning. Empty when
+# the image is not pulled yet, letting podman pick the host-native arch.
+platform_flag() {
+	local arch
+	arch=$(podman image inspect "$1" --format '{{.Architecture}}' 2>/dev/null) || return 0
+	[ -n "$arch" ] && printf -- '--platform linux/%s' "$arch"
+}
+
+# make_bucket creates a bucket the way CreateBucket does — as a directory in
+# the data volume — for clients (e.g. opentofu's backend) that require the
+# state bucket to already exist before they will talk to it.
+make_bucket() {
+	podman run $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" mkdir -p "/data/$1"
 }
 
 # curl_code / curl_body issue a raw HTTP GET from a container on the test

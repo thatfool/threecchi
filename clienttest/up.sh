@@ -4,4 +4,4 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 bring_up
 log "ready: endpoint $ENDPOINT (virtual hosted), key $AKID"
-log "run the suite with: clienttest/aws.sh   tear down with: clienttest/down.sh"
+log "run a suite, or tear down with: clienttest/down.sh"

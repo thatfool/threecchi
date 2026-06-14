@@ -5,9 +5,11 @@ source "$here/lib.sh"
 # each client file defines a <client>_suite function and does not auto-run
 # when sourced
 source "$here/aws.sh"
+source "$here/tofu.sh"
 
 trap tear_down EXIT
 bring_up
 aws_suite
+tofu_suite
 # summary exits nonzero on hard failures (known divergences do not count)
 summary
