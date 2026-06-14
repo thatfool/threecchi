@@ -1,0 +1,4 @@
+# boto3 is a library, not a CLI, so bake it onto python-slim.
+# The test driver is mounted at runtime, not copied in.
+FROM docker.io/library/python:3-slim
+RUN pip install --no-cache-dir boto3

@@ -1,7 +1,7 @@
 # threecchi developer tasks. Unit tests run with plain `go test`; the
 # clienttest targets drive real clients through podman (phase 8).
 
-.PHONY: test vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-up clienttest-down
+.PHONY: test vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-boto3 clienttest-up clienttest-down
 
 test:
 	go test ./...
@@ -32,6 +32,12 @@ clienttest-tofu:
 clienttest-rclone:
 	@./clienttest/up.sh
 	@./clienttest/rclone.sh
+	@./clienttest/down.sh
+
+# Run only the boto3 suite
+clienttest-boto3:
+	@./clienttest/up.sh
+	@./clienttest/boto3.sh
 	@./clienttest/down.sh
 
 # Bring the harness up and leave it running for manual exploration.
