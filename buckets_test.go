@@ -4,8 +4,40 @@ import (
 	"encoding/xml"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestValidBucketName(t *testing.T) {
+	cases := map[string]bool{
+		"abc":                   true,
+		"my-bucket":             true,
+		"my.example.bucket":     true,  // dots ok when non-adjacent and not an IP
+		"ab":                    false, // too short
+		strings.Repeat("a", 64): false, // too long
+		"Abc":                   false, // uppercase
+		"a_b":                   false, // underscore
+		"-abc":                  false, // leading hyphen
+		"abc.":                  false, // trailing dot
+		".abc":                  false, // leading dot
+		"a..b":                  false, // adjacent periods
+		"192.168.5.4":           false, // IPv4 format
+		"10.0.0.1":              false, // IPv4 format
+		"1.2.3":                 true,  // only three octets, not an IP
+		"256.1.1.1":             true,  // out of range, not a valid IP
+		// reserved prefixes/suffixes we deliberately allow (importable dirs)
+		"xn--foo":           true,
+		"sthree-bucket":     true,
+		"amzn-s3-demo-x":    true,
+		"my-bucket-s3alias": true,
+		"data--ol-s3":       true,
+	}
+	for name, want := range cases {
+		if got := validBucketName(name); got != want {
+			t.Errorf("validBucketName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
 
 func TestCreateDeleteBucket(t *testing.T) {
 	s, _ := testServer(t)
@@ -52,6 +84,13 @@ func TestCreateBucketErrors(t *testing.T) {
 	checkError(t, doPut(t, s, "/test-bucket", "", nil), 409, "BucketAlreadyOwnedByYou")
 	checkError(t, doPut(t, s, "/UPPER", "", nil), 400, "InvalidBucketName")
 	checkError(t, doPut(t, s, "/xy", "", nil), 400, "InvalidBucketName")
+	// structural rules that break virtual-hosted addressing, like S3
+	checkError(t, doPut(t, s, "/a..b", "", nil), 400, "InvalidBucketName")     // adjacent periods
+	checkError(t, doPut(t, s, "/192.168.5.4", "", nil), 400, "InvalidBucketName") // IPv4 format
+	// but a dotted, non-IP name is still fine
+	if rec := doPut(t, s, "/my.example.bucket", "", nil); rec.Code != 200 {
+		t.Errorf("dotted non-IP bucket name rejected: %d", rec.Code)
+	}
 
 	// valid bucket name colliding with a file in the data root
 	if err := os.WriteFile(filepath.Join(dir, "occupied"), []byte("x"), 0o644); err != nil {

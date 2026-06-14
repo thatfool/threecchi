@@ -368,6 +368,11 @@ func validBucketName(name string) bool {
 	if len(name) < 3 || len(name) > 63 {
 		return false
 	}
+	// Two adjacent periods and IPv4-formatted names both break virtual-hosted
+	// addressing (<bucket>.<hostname>), so we reject them like S3.
+	if strings.Contains(name, "..") || net.ParseIP(name) != nil {
+		return false
+	}
 	for i := 0; i < len(name); i++ {
 		switch c := name[i]; {
 		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':

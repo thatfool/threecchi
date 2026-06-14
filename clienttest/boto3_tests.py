@@ -167,6 +167,15 @@ errors = {e["Key"]: e["Code"] for e in mixed.get("Errors", [])}
 out("hello.txt" in deleted and errors.get("../escape") == "InvalidArgument",
     f"batch delete reports per-key errors (deleted={deleted}, errors={errors})")
 
+# bucket names that break virtual-hosted addressing are rejected like S3
+# (botocore's own name check is lenient enough to let these reach the server)
+for bad in ("192.168.5.4", "bad..name"):
+    try:
+        s3.create_bucket(Bucket=bad)
+        out(False, f"create_bucket({bad!r}) should be rejected")
+    except ClientError as e:
+        out(code(e) == "InvalidBucketName", f"create_bucket({bad!r}) -> InvalidBucketName (got {code(e)})")
+
 # subresource probes clients make on connect
 ver = s3.get_bucket_versioning(Bucket=BUCKET)
 out("Status" not in ver, "get_bucket_versioning reports unversioned (no Status)")
