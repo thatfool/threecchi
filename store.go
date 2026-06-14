@@ -10,12 +10,15 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// store holds object metadata that the filesystem cannot express. The
-// filesystem stays the source of truth: rows are an overlay, validated
-// against size+mtime and discarded when stale.
+// two databases live under .threecchi/. db is a disposable cache (objects and
+// in-flight uploads) that reconcile can rebuild from the filesystem; state
+// holds the authoritative config and credentials that nothing else can
+// regenerate. Splitting them lets the cache be lost or rebuilt without taking
+// the irreplaceable rows with it, and lets each pick its own durability.
 type store struct {
-	db   *sql.DB
-	data string
+	db    *sql.DB // cache: objects, uploads, upload_parts
+	state *sql.DB // authoritative: config, api_keys
+	data  string
 }
 
 type objectMeta struct {
@@ -24,7 +27,8 @@ type objectMeta struct {
 	userMeta    string // JSON-encoded x-amz-meta-* map, phase 4d
 }
 
-const schema = `
+// cacheSchema holds rows that reconcile can regenerate from the filesystem.
+const cacheSchema = `
 CREATE TABLE IF NOT EXISTS objects (
 	bucket       TEXT    NOT NULL,
 	key          TEXT    NOT NULL,
@@ -50,6 +54,12 @@ CREATE TABLE IF NOT EXISTS upload_parts (
 	size        INTEGER NOT NULL,
 	PRIMARY KEY (upload_id, part_number)
 );
+PRAGMA user_version = 1;
+`
+
+// stateSchema holds authoritative config and credentials. Kept apart so it can
+// be synced durably and never thrown away with the cache.
+const stateSchema = `
 CREATE TABLE IF NOT EXISTS config (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -61,7 +71,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	write_patterns TEXT    NOT NULL DEFAULT '[]',
 	created        INTEGER NOT NULL
 );
-PRAGMA user_version = 3;
+PRAGMA user_version = 1;
 `
 
 func openStore(data string) (*store, error) {
@@ -74,26 +84,95 @@ func openStore(data string) (*store, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	// no WAL: single process, and WAL shm files misbehave on virtiofs mounts
-	dbPath := filepath.Join(dir, "threecchi.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	// no WAL: single process, and WAL shm files misbehave on virtiofs mounts.
+	// Disposable cache: NORMAL skips the per-write fsync, matching the no-fsync
+	// stance on object data; a lost row is recomputed from the file it tracks.
+	cachePath := filepath.Join(dir, "threecchi.db")
+	db, err := sql.Open("sqlite", "file:"+cachePath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(cacheSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	// the schema exec created the file; restrict it to the owner
-	if err := os.Chmod(dbPath, 0o600); err != nil {
+	// Authoritative state: FULL so credentials and config survive a crash, the
+	// one thing the filesystem cannot rebuild. Writes here are rare (CLI only).
+	statePath := filepath.Join(dir, "state.db")
+	state, err := sql.Open("sqlite", "file:"+statePath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)")
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &store{db: db, data: data}, nil
+	if _, err := state.Exec(stateSchema); err != nil {
+		db.Close()
+		state.Close()
+		return nil, err
+	}
+	// the schema execs created the files; state holds secrets, the cache holds
+	// them until migration purges them, so keep both off other users
+	for _, p := range []string{cachePath, statePath} {
+		if err := os.Chmod(p, 0o600); err != nil {
+			db.Close()
+			state.Close()
+			return nil, err
+		}
+	}
+	st := &store{db: db, state: state, data: data}
+	if err := st.migrateLegacyState(cachePath); err != nil {
+		db.Close()
+		state.Close()
+		return nil, err
+	}
+	return st, nil
 }
 
 func (st *store) Close() error {
-	return st.db.Close()
+	err := st.db.Close()
+	if serr := st.state.Close(); err == nil {
+		err = serr
+	}
+	return err
+}
+
+// migrateLegacyState moves config and api_keys from the pre-split combined
+// database into state.db, then drops them from the cache so secrets stop
+// lingering there. Runs once: the drop removes the source tables. A fresh
+// install has no such tables, so this is a no-op there.
+func (st *store) migrateLegacyState(cachePath string) error {
+	if _, err := st.state.Exec(`ATTACH DATABASE ? AS legacy`, cachePath); err != nil {
+		return err
+	}
+	migrated := false
+	for _, tbl := range []string{"config", "api_keys"} { // fixed names, safe to interpolate
+		var name string
+		if err := st.state.QueryRow(
+			`SELECT name FROM legacy.sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name); err != nil {
+			continue // absent in the cache db: nothing to migrate
+		}
+		if _, err := st.state.Exec(`INSERT OR IGNORE INTO ` + tbl + ` SELECT * FROM legacy.` + tbl); err != nil {
+			st.state.Exec(`DETACH DATABASE legacy`)
+			return err
+		}
+		migrated = true
+	}
+	if _, err := st.state.Exec(`DETACH DATABASE legacy`); err != nil {
+		return err
+	}
+	if !migrated {
+		return nil
+	}
+	if _, err := st.db.Exec(`DROP TABLE IF EXISTS config`); err != nil {
+		return err
+	}
+	if _, err := st.db.Exec(`DROP TABLE IF EXISTS api_keys`); err != nil {
+		return err
+	}
+	// reclaim the freed pages so dropped secret bytes don't survive; hygiene only
+	if _, err := st.db.Exec(`VACUUM`); err != nil {
+		log.Printf("store: vacuum after legacy migration: %v", err)
+	}
+	return nil
 }
 
 // reconcile prunes rows whose backing file is gone or changed, clears upload

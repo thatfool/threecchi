@@ -39,8 +39,9 @@ Feature flags:
 Configuration
 -------------
 
-API keys and config live in the same database as object metadata, so the
-management subcommands take the same -data directory as the server.
+API keys and config live in their own database (.threecchi/state.db), kept
+apart from the rebuildable object-metadata cache so they survive a cache
+reset. The management subcommands take the same -data directory as the server.
 
 Recognized config values:
 

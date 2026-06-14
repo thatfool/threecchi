@@ -40,7 +40,7 @@ func (k apiKey) allows(write bool, resource string) bool {
 func (st *store) putAPIKey(k apiKey) error {
 	read, _ := json.Marshal(k.read)
 	write, _ := json.Marshal(k.write)
-	_, err := st.db.Exec(`
+	_, err := st.state.Exec(`
 		INSERT INTO api_keys (access_key_id, secret_key, read_patterns, write_patterns, created)
 		VALUES (?, ?, ?, ?, ?)`,
 		k.id, k.secret, string(read), string(write), k.created.UnixNano())
@@ -51,7 +51,7 @@ func (st *store) getAPIKey(id string) (apiKey, bool) {
 	var k apiKey
 	var read, write string
 	var created int64
-	err := st.db.QueryRow(
+	err := st.state.QueryRow(
 		`SELECT access_key_id, secret_key, read_patterns, write_patterns, created FROM api_keys WHERE access_key_id=?`,
 		id,
 	).Scan(&k.id, &k.secret, &read, &write, &created)
@@ -67,7 +67,7 @@ func (st *store) getAPIKey(id string) (apiKey, bool) {
 // listAPIKeys omits the secret: it is only needed for verification, never
 // for display.
 func (st *store) listAPIKeys() []apiKey {
-	rows, err := st.db.Query(
+	rows, err := st.state.Query(
 		`SELECT access_key_id, read_patterns, write_patterns, created FROM api_keys ORDER BY created`)
 	if err != nil {
 		log.Printf("store: listAPIKeys: %v", err)
@@ -92,7 +92,7 @@ func (st *store) listAPIKeys() []apiKey {
 
 // deleteAPIKey reports whether a row was actually removed.
 func (st *store) deleteAPIKey(id string) (bool, error) {
-	res, err := st.db.Exec(`DELETE FROM api_keys WHERE access_key_id=?`, id)
+	res, err := st.state.Exec(`DELETE FROM api_keys WHERE access_key_id=?`, id)
 	if err != nil {
 		return false, err
 	}
@@ -102,14 +102,14 @@ func (st *store) deleteAPIKey(id string) (bool, error) {
 
 func (st *store) getConfig(key string) (string, bool) {
 	var v string
-	if err := st.db.QueryRow(`SELECT value FROM config WHERE key=?`, key).Scan(&v); err != nil {
+	if err := st.state.QueryRow(`SELECT value FROM config WHERE key=?`, key).Scan(&v); err != nil {
 		return "", false
 	}
 	return v, true
 }
 
 func (st *store) setConfig(key, value string) error {
-	_, err := st.db.Exec(`
+	_, err := st.state.Exec(`
 		INSERT INTO config (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
