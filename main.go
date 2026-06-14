@@ -66,7 +66,7 @@ func runServer() {
 	log.Printf("threecchi %s: serving %s on %s (region %s)", versionString(), *data, *listen, handler.region)
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           handler,
+		Handler:           fixETagCase(handler),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())

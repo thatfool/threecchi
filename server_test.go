@@ -2,11 +2,44 @@ package main
 
 import (
 	"encoding/xml"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// rawHeader returns the value stored under exactly key (case-sensitive), for
+// asserting on-the-wire header casing. We range rather than index the map: a
+// non-canonical literal key trips SA1008, and http.Header.Get would
+// canonicalize the lookup and miss the very casing we mean to check.
+func rawHeader(h http.Header, key string) (string, bool) {
+	for k, v := range h {
+		if k == key && len(v) > 0 {
+			return v[0], true
+		}
+	}
+	return "", false
+}
+
+// TestETagResponseCasing covers fixETagCase, the middleware that restores S3's
+// exact "ETag" spelling. The handler-level tests call s.ServeHTTP directly and
+// so bypass it, seeing Go's canonical "Etag"; this checks the wire form.
+func TestETagResponseCasing(t *testing.T) {
+	h := fixETagCase(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"abc"`) // Go stores this as canonical "Etag"
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
+
+	if _, canonical := rawHeader(rec.Header(), "Etag"); canonical {
+		t.Error(`response carries canonical "Etag"; S3 uses "ETag"`)
+	}
+	if v, ok := rawHeader(rec.Header(), "ETag"); !ok || v != `"abc"` {
+		t.Errorf(`ETag header = %v, want exact-case "ETag"`, rec.Header())
+	}
+}
 
 // testServer returns a server backed by a temp dir containing
 // test-bucket/hello.txt and test-bucket/sub/nested.bin.

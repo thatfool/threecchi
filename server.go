@@ -330,6 +330,40 @@ func (s *server) notImplemented(w http.ResponseWriter, r *http.Request) {
 	s.error(w, r, http.StatusNotImplemented, "NotImplemented", "threecchi does not implement this operation yet")
 }
 
+// fixETagCase wraps a handler so the ETag response header keeps S3's exact
+// "ETag" spelling. Handlers set it with Header().Set, which canonicalizes the
+// key to "Etag" (and must, so http.ServeContent can read it back for
+// preconditions); etagFixer restores the casing at flush, after ServeContent
+// is done with it. Belt and suspenders for the rare case-sensitive client
+// (historically the Java SDK choked on "Etag").
+func fixETagCase(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(&etagFixer{ResponseWriter: w}, r)
+	})
+}
+
+type etagFixer struct {
+	http.ResponseWriter
+	flushed bool
+}
+
+func (e *etagFixer) Unwrap() http.ResponseWriter { return e.ResponseWriter }
+
+func (e *etagFixer) fix() {
+	if e.flushed {
+		return
+	}
+	e.flushed = true
+	h := e.ResponseWriter.Header()
+	if v, ok := h["Etag"]; ok {
+		delete(h, "Etag")
+		h["ETag"] = v
+	}
+}
+
+func (e *etagFixer) WriteHeader(code int)        { e.fix(); e.ResponseWriter.WriteHeader(code) }
+func (e *etagFixer) Write(b []byte) (int, error) { e.fix(); return e.ResponseWriter.Write(b) }
+
 func validBucketName(name string) bool {
 	if len(name) < 3 || len(name) > 63 {
 		return false
