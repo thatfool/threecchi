@@ -92,6 +92,18 @@ aws_objects() {
 	# known divergence: Go's http.Header canonicalizes x-amz-meta-color so the
 	# key returns as "Color"; real S3 lowercases it. Asserts the S3 behavior.
 	xfail_contains "$out" '"color": "blue"' "user metadata key is lowercased"
+
+	# overwriting a key replaces its content and changes the etag (exercises
+	# the mtime/size staleness rule on its own dedicated key)
+	echo one >"$WORK/ov.txt"
+	aws_run s3 cp /work/ov.txt "s3://testbucket/overwrite.txt" >/dev/null
+	etag1="$(aws_run s3api head-object --bucket testbucket --key overwrite.txt --query ETag --output text)"
+	echo "two two" >"$WORK/ov.txt"
+	aws_run s3 cp /work/ov.txt "s3://testbucket/overwrite.txt" >/dev/null
+	etag2="$(aws_run s3api head-object --bucket testbucket --key overwrite.txt --query ETag --output text)"
+	aws_run s3 cp "s3://testbucket/overwrite.txt" /work/ov.out >/dev/null
+	assert_eq "$(cat "$WORK/ov.out")" "two two" "overwrite replaces object content"
+	if [ "$etag1" != "$etag2" ]; then ok "overwrite changes the etag"; else fail "overwrite did not change the etag ($etag1)"; fi
 }
 
 # --- listing: v1 + v2, delimiter, automatic pagination ---
@@ -229,9 +241,13 @@ aws_authz() {
 	fi
 }
 
-# --- teardown: rb --force empties then removes ---
+# --- teardown: a non-empty bucket cannot be removed, then rb --force ---
 aws_teardown() {
 	log "bucket teardown"
+	# testbucket still holds objects here: a plain delete must be refused
+	err="$(aws_run s3 rb "s3://testbucket" 2>&1 || true)"
+	assert_contains "$err" "BucketNotEmpty" "non-empty bucket cannot be deleted"
+	# rb --force empties then removes
 	aws_run s3 rb "s3://testbucket" --force >/dev/null
 	aws_run s3 rb "s3://copytarget" --force >/dev/null
 	out="$(aws_run s3api list-buckets --query 'Buckets[].Name' --output text)"
