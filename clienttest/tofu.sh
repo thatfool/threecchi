@@ -9,9 +9,15 @@ TFLOCK="/data/tfstate/terraform.tfstate.tflock"       # lock path inside the vol
 
 tofu_setup() {
 	log "building image $TOFU_IMG"
-	# stderr to a log
-	if ! podman build -q --platform linux/amd64 -t "$TOFU_IMG" \
-		-f "$ROOT/Containerfile.tofu" "$ROOT" >/dev/null 2>"$TFDIR.build.log"; then
+	# --pull=never keeps the build from re-resolving the amd64 base manifests
+	# from the registry on every run (the --platform flag otherwise forces a
+	# manifest fetch under the default policy: slow, and it burns the pull
+	# limit). Fall back to a pulling build only when a base is not yet cached
+	# (first run on a clean host). stderr goes to a log, shown only on failure.
+	if ! podman build -q --pull=never --platform linux/amd64 -t "$TOFU_IMG" \
+			-f "$ROOT/Containerfile.tofu" "$ROOT" >/dev/null 2>"$TFDIR.build.log" \
+		&& ! podman build -q --platform linux/amd64 -t "$TOFU_IMG" \
+			-f "$ROOT/Containerfile.tofu" "$ROOT" >/dev/null 2>>"$TFDIR.build.log"; then
 		cat "$TFDIR.build.log" >&2
 		die "tofu image build failed"
 	fi
@@ -46,7 +52,7 @@ EOF
 }
 
 tofu_run() {
-	podman run --rm --network "$NET" --platform linux/amd64 \
+	podman run --pull=never --rm --network "$NET" --platform linux/amd64 \
 		-e AWS_ACCESS_KEY_ID="$AKID" \
 		-e AWS_SECRET_ACCESS_KEY="$SECRET" \
 		-e AWS_DEFAULT_REGION=us-east-1 \
@@ -58,17 +64,19 @@ tofu_run() {
 # stage / clear a lock file directly in the volume to stand in for a concurrent
 # holder, so the contention path is deterministic.
 hold_lock() {
-	podman run $(platform_flag "$ALPINE_IMG") --rm -i -v "$VOL":/data "$ALPINE_IMG" sh -c "cat > $TFLOCK" <<'EOF'
+	podman run --pull=never $(platform_flag "$ALPINE_IMG") --rm -i -v "$VOL":/data "$ALPINE_IMG" sh -c "cat > $TFLOCK" <<'EOF'
 {"ID":"00000000-0000-0000-0000-000000000000","Operation":"clienttest","Who":"clienttest","Created":"2026-06-14T00:00:00Z","Path":"tfstate/terraform.tfstate"}
 EOF
 }
-release_lock() { podman run $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" rm -f "$TFLOCK"; }
+release_lock() {
+	podman run --pull=never $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" rm -f "$TFLOCK"
+}
 
 # backend_state reads the state object straight from the data volume, bypassing
 # tofu — so we can tell a real upload apart from tofu silently falling back to a
 # local errored.tfstate when the backend write fails.
 backend_state() {
-	podman run $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" \
+	podman run --pull=never $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" \
 		cat /data/tfstate/terraform.tfstate 2>/dev/null || true
 }
 

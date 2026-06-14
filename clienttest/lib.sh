@@ -114,7 +114,7 @@ platform_flag() {
 # the data volume — for clients (e.g. opentofu's backend) that require the
 # state bucket to already exist before they will talk to it.
 make_bucket() {
-	podman run $(platform_flag "$ALPINE_IMG") --rm -v "$VOL":/data "$ALPINE_IMG" mkdir -p "/data/$1"
+	podman run $(platform_flag "$ALPINE_IMG") --pull=never --rm -v "$VOL":/data "$ALPINE_IMG" mkdir -p "/data/$1"
 }
 
 # curl_code / curl_body issue a raw HTTP GET from a container on the test

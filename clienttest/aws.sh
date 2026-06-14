@@ -5,7 +5,7 @@
 # or let run.sh source it.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-AWSCLI_IMG="docker.io/amazon/aws-cli:latest"
+AWSCLI_IMG="public.ecr.aws/aws-cli/aws-cli:latest"
 AWSCFG="$TMP/aws"   # generated aws config, mounted read-only into the cli
 
 # a read-only key (write scope matches nothing) for scope-enforcement tests
