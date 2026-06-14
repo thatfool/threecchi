@@ -71,6 +71,7 @@ func TestUnimplementedOperations(t *testing.T) {
 		{"POST", "/"},
 		{"PUT", "/test-bucket?acl"},
 		{"POST", "/test-bucket/hello.txt"},
+		{"GET", "/?garbage"}, // ListBuckets rejects unknown query params
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
 			checkError(t, doRequest(t, s, tc.method, tc.target), 501, "NotImplemented")

@@ -111,6 +111,9 @@ func (s *server) multipartByID(w http.ResponseWriter, r *http.Request, bucket, k
 // --- handlers ---
 
 func (s *server) createMultipartUpload(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploads": true}) {
+		return
+	}
 	if !s.bucketExists(w, r, bucket) {
 		return
 	}
@@ -132,6 +135,9 @@ func (s *server) createMultipartUpload(w http.ResponseWriter, r *http.Request, b
 }
 
 func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploadId": true, "partNumber": true}) {
+		return
+	}
 	pn, err := strconv.Atoi(r.URL.Query().Get("partNumber"))
 	if err != nil || pn < 1 || pn > 10000 {
 		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "partNumber must be between 1 and 10000")
@@ -177,6 +183,9 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 }
 
 func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
+		return
+	}
 	up, ok := s.st.uploadInfo(uploadID)
 	if !ok || up.bucket != bucket || up.key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
@@ -270,6 +279,9 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *server) abortMultipartUpload(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
+		return
+	}
 	up, ok := s.st.uploadInfo(uploadID)
 	if !ok || up.bucket != bucket || up.key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
@@ -281,6 +293,9 @@ func (s *server) abortMultipartUpload(w http.ResponseWriter, r *http.Request, bu
 }
 
 func (s *server) listParts(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
+		return
+	}
 	up, ok := s.st.uploadInfo(uploadID)
 	if !ok || up.bucket != bucket || up.key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
@@ -303,6 +318,9 @@ func (s *server) listParts(w http.ResponseWriter, r *http.Request, bucket, key, 
 }
 
 func (s *server) listMultipartUploads(w http.ResponseWriter, r *http.Request, bucket string) {
+	if !s.guardQuery(w, r, map[string]bool{"uploads": true}) {
+		return
+	}
 	if !s.bucketExists(w, r, bucket) {
 		return
 	}

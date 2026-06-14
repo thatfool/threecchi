@@ -127,6 +127,25 @@ func TestMultipartCompleteConditional(t *testing.T) {
 	}
 }
 
+// TestMultipartUnknownQueryParam: every multipart operation rejects query
+// parameters it does not implement instead of silently ignoring them. The
+// guard runs before the upload lookup, so a bogus uploadId still 501s.
+func TestMultipartUnknownQueryParam(t *testing.T) {
+	s, _ := testServer(t)
+	for _, tc := range []struct{ method, target string }{
+		{"POST", "/test-bucket/k.dat?uploads&garbage=1"},          // create
+		{"GET", "/test-bucket?uploads&garbage=1"},                 // list uploads
+		{"PUT", "/test-bucket/k.dat?partNumber=1&uploadId=x&y=1"}, // upload part
+		{"POST", "/test-bucket/k.dat?uploadId=x&garbage=1"},       // complete
+		{"DELETE", "/test-bucket/k.dat?uploadId=x&garbage=1"},     // abort
+		{"GET", "/test-bucket/k.dat?uploadId=x&garbage=1"},        // list parts
+	} {
+		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
+			checkError(t, mpDo(t, s, tc.method, tc.target, ""), 501, "NotImplemented")
+		})
+	}
+}
+
 func TestMultipartListPartsAndUploads(t *testing.T) {
 	s, _ := testServer(t)
 	id := initiateUpload(t, s, "test-bucket", "k.dat")

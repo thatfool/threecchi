@@ -93,6 +93,9 @@ type listItem struct {
 }
 
 func (s *server) listBuckets(w http.ResponseWriter, r *http.Request) {
+	if !s.guardQuery(w, r, nil) {
+		return
+	}
 	entries, err := os.ReadDir(s.data)
 	if err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not read data directory")
