@@ -254,7 +254,8 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 	sum := md5.Sum(digests)
 	finalETag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sum[:]), len(req.Parts))
 	meta := objectMeta{etag: finalETag, contentType: up.contentType, userMeta: up.userMeta}
-	if !s.commitObject(w, r, bucket, key, tmp.Name(), "", "", meta) {
+	// honor conditional writes on completion (e.g. If-None-Match:* locking)
+	if !s.commitObject(w, r, bucket, key, tmp.Name(), r.Header.Get("If-None-Match"), r.Header.Get("If-Match"), meta) {
 		return
 	}
 	s.st.deleteUpload(uploadID)

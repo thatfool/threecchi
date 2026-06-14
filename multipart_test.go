@@ -100,6 +100,33 @@ func TestMultipartLifecycle(t *testing.T) {
 	}
 }
 
+// TestMultipartCompleteConditional: If-None-Match on completion must be
+// honored, not silently ignored (conditional-write locking).
+func TestMultipartCompleteConditional(t *testing.T) {
+	s, _ := testServer(t)
+
+	complete := func(key, id, etag, ifNoneMatch string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part></CompleteMultipartUpload>`, etag)
+		req := httptest.NewRequest("POST", "/test-bucket/"+key+"?uploadId="+id, strings.NewReader(body))
+		req.Header.Set("If-None-Match", ifNoneMatch)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// completing onto an existing key with If-None-Match:* fails the precondition
+	id := initiateUpload(t, s, "test-bucket", "hello.txt")
+	e1 := uploadPart(t, s, "test-bucket", "hello.txt", id, 1, "overwrite")
+	checkError(t, complete("hello.txt", id, e1, "*"), 412, "PreconditionFailed")
+
+	// the same on a fresh key succeeds
+	id2 := initiateUpload(t, s, "test-bucket", "fresh.dat")
+	e2 := uploadPart(t, s, "test-bucket", "fresh.dat", id2, 1, "brandnew")
+	if rec := complete("fresh.dat", id2, e2, "*"); rec.Code != 200 {
+		t.Fatalf("conditional complete on fresh key = %d, body = %s", rec.Code, rec.Body)
+	}
+}
+
 func TestMultipartListPartsAndUploads(t *testing.T) {
 	s, _ := testServer(t)
 	id := initiateUpload(t, s, "test-bucket", "k.dat")
