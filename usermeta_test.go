@@ -1,11 +1,24 @@
 package main
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// metaHeader reads an x-amz-meta-* response value case-insensitively. The
+// server emits lowercase keys (matching S3), which http.Header.Get would miss
+// because it canonicalizes the lookup to "X-Amz-Meta-...".
+func metaHeader(h http.Header, name string) string {
+	for k, v := range h {
+		if strings.EqualFold(k, "x-amz-meta-"+name) && len(v) > 0 {
+			return v[0]
+		}
+	}
+	return ""
+}
 
 func TestContentTypeAndUserMetaRoundtrip(t *testing.T) {
 	s, _ := testServer(t)
@@ -23,11 +36,18 @@ func TestContentTypeAndUserMetaRoundtrip(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 			t.Errorf("%s Content-Type = %q, want application/json (not extension-guessed)", method, ct)
 		}
-		if v := rec.Header().Get("X-Amz-Meta-Team"); v != "platform" {
+		if v := metaHeader(rec.Header(), "Team"); v != "platform" {
 			t.Errorf("%s meta team = %q", method, v)
 		}
-		if v := rec.Header().Get("X-Amz-Meta-Env"); v != "prod" {
+		if v := metaHeader(rec.Header(), "Env"); v != "prod" {
 			t.Errorf("%s meta env = %q", method, v)
+		}
+		// keys must be emitted lowercase like S3, not Go-canonicalized
+		if _, canonical := rawHeader(rec.Header(), "X-Amz-Meta-Team"); canonical {
+			t.Errorf("%s emitted canonical X-Amz-Meta-Team; S3 returns it lowercase", method)
+		}
+		if _, lower := rawHeader(rec.Header(), "x-amz-meta-team"); !lower {
+			t.Errorf("%s did not emit lowercase x-amz-meta-team", method)
 		}
 	}
 }
@@ -43,7 +63,7 @@ func TestUserMetaLostOnExternalModification(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := doRequest(t, s, "GET", "/test-bucket/j.txt")
-	if v := rec.Header().Get("X-Amz-Meta-K"); v != "" {
+	if v := metaHeader(rec.Header(), "K"); v != "" {
 		t.Errorf("stale user meta served after external change: %q", v)
 	}
 	// content type falls back to extension guess (.txt)
@@ -75,7 +95,7 @@ func TestCopyMetadataDirective(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("COPY Content-Type = %q, want inherited application/json", ct)
 	}
-	if v := rec.Header().Get("X-Amz-Meta-Origin"); v != "src" {
+	if v := metaHeader(rec.Header(), "Origin"); v != "src" {
 		t.Errorf("COPY meta = %q, want inherited src", v)
 	}
 
@@ -92,7 +112,7 @@ func TestCopyMetadataDirective(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "text/csv" {
 		t.Errorf("REPLACE Content-Type = %q, want text/csv", ct)
 	}
-	if v := rec.Header().Get("X-Amz-Meta-Origin"); v != "dst" {
+	if v := metaHeader(rec.Header(), "Origin"); v != "dst" {
 		t.Errorf("REPLACE meta = %q, want dst", v)
 	}
 }

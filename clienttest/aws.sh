@@ -89,9 +89,8 @@ aws_objects() {
 	out="$(aws_run s3api head-object --bucket testbucket --key meta.json)"
 	assert_contains "$out" '"ContentType": "application/json"' "content-type is stored"
 	assert_contains "$out" '"blue"' "user metadata value round-trips"
-	# known divergence: Go's http.Header canonicalizes x-amz-meta-color so the
-	# key returns as "Color"; real S3 lowercases it. Asserts the S3 behavior.
-	xfail_contains "$out" '"color": "blue"' "user metadata key is lowercased"
+	# we emit lowercase metadata keys like S3 (not Go-canonicalized "Color")
+	assert_contains "$out" '"color": "blue"' "user metadata key is lowercased"
 
 	# overwriting a key replaces its content and changes the etag (exercises
 	# the mtime/size staleness rule on its own dedicated key)

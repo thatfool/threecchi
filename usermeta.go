@@ -53,6 +53,10 @@ func writeUserMeta(w http.ResponseWriter, encoded string) {
 	}
 	sort.Strings(names) // deterministic header order
 	for _, k := range names {
-		w.Header().Set("X-Amz-Meta-"+k, m[k])
+		// assign the map key directly rather than via Set: Set would
+		// canonicalize it to "X-Amz-Meta-Color", but S3 returns user-metadata
+		// keys lowercased and case-sensitive clients (botocore, aws-sdk-java)
+		// rely on that. k is already lowercased by extractUserMeta.
+		w.Header()["x-amz-meta-"+k] = []string{m[k]}
 	}
 }
