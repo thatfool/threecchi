@@ -176,18 +176,44 @@ aws_errors() {
 	assert_contains "$err" "NoSuchBucket" "missing bucket gives NoSuchBucket"
 }
 
-# --- auth edges: region divergence, scope denial, presigned URL ---
-aws_auth() {
-	log "auth"
-	# INTENTIONAL DIVERGENCE: we verify with the client's scope region
-	# and never enforce ours, so any-region clients work. Real S3 rejects a
-	# region mismatch with AuthorizationHeaderMalformed (400); threecchi accepts.
+# --- authentication is required and actually verified ---
+aws_authn() {
+	log "authentication required"
+	# no credentials at all must be refused — proves the gate exists
+	err="$(aws_run --no-sign-request s3 ls "s3://testbucket/" 2>&1 || true)"
+	assert_contains "$err" "AccessDenied" "unsigned request is rejected"
+	# valid key id, wrong secret -> the signature must not verify
+	err="$(AWS_SECRET="wrong$SECRET" aws_run s3 ls "s3://testbucket/" 2>&1 || true)"
+	assert_contains "$err" "SignatureDoesNotMatch" "wrong secret is rejected"
+	# unknown key id -> refused before any signature comparison
+	err="$(AWS_AKID="UNKNOWNKEYID" aws_run s3 ls "s3://testbucket/" 2>&1 || true)"
+	assert_contains "$err" "InvalidAccessKeyId" "unknown access key is rejected"
+	# the write path is gated too, not just reads
+	err="$(aws_run --no-sign-request s3 cp /work/hello.txt "s3://testbucket/anon.txt" 2>&1 || true)"
+	assert_contains "$err" "AccessDenied" "unsigned write is rejected"
+
+	# INTENTIONAL DIVERGENCE: we verify with the client's scope region and never
+	# enforce ours, so any-region clients work. Real S3 rejects a region
+	# mismatch with AuthorizationHeaderMalformed (400); threecchi accepts.
 	if AWS_REGION=eu-central-1 aws_run s3 ls "s3://testbucket/" >/dev/null 2>&1; then
 		diverge "eu-central-1 client accepted against us-east-1 server (real S3 rejects: AuthorizationHeaderMalformed)"
 	else
 		fail "cross-region client rejected (region enforcement crept in?)"
 	fi
 
+	# presigned GET: valid serves, expired refused, tampered refused (so the
+	# query signature is genuinely checked, not just the expiry)
+	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 120)"
+	assert_eq "$(curl_body "$url")" "hello threecchi" "presigned GET serves the object"
+	assert_eq "$(curl_code "${url}&injected=1")" "403" "tampered presigned URL is refused"
+	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 1)"
+	sleep 2
+	assert_eq "$(curl_code "$url")" "403" "expired presigned URL is refused"
+}
+
+# --- authorization: api-key scope is enforced (read vs write) ---
+aws_authz() {
+	log "authorization (scope)"
 	# the read-only key may read but not write
 	if AWS_AKID="$RO_AKID" AWS_SECRET="$RO_SECRET" \
 		aws_run s3api head-object --bucket testbucket --key hello.txt >/dev/null 2>&1; then
@@ -201,13 +227,6 @@ aws_auth() {
 	else
 		ok "read-only key is denied a write"
 	fi
-
-	# presigned GET: a valid URL serves the object, an expired one is refused
-	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 120)"
-	assert_eq "$(curl_body "$url")" "hello threecchi" "presigned GET serves the object"
-	url="$(aws_run s3 presign "s3://testbucket/hello.txt" --expires-in 1)"
-	sleep 2
-	assert_eq "$(curl_code "$url")" "403" "expired presigned URL is refused"
 }
 
 # --- teardown: rb --force empties then removes ---
@@ -229,7 +248,8 @@ aws_suite() {
 	aws_multipart
 	aws_batch_delete
 	aws_errors
-	aws_auth
+	aws_authn
+	aws_authz
 	aws_teardown
 }
 

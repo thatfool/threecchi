@@ -71,7 +71,7 @@ xfail_contains() { # haystack needle msg
 summary() {
 	printf '\033[36m=== %d passed, %d failed, %d by-design divergence, %d xfail ===\033[0m\n' \
 		"$PASS" "$FAIL" "$DIVERGE" "$XFAIL" >&2
-	[ "$DIVERGE" -gt 0 ] && printf '\033[1;35m%d intentional divergence(s) from S3 — revisit if the plan changes\033[0m\n' "$DIVERGE" >&2
+	[ "$DIVERGE" -gt 0 ] && printf '\033[1;35m%d intentional divergence(s)\033[0m\n' "$DIVERGE" >&2
 	[ "$XPASS" -gt 0 ] && printf '\033[33m%d xfail(s) unexpectedly passed — retire them\033[0m\n' "$XPASS" >&2
 	[ "$FAIL" -eq 0 ]
 }
