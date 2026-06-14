@@ -57,6 +57,24 @@ func TestDirectoryMarkerConflictsAndConditionals(t *testing.T) {
 	checkError(t, doPut(t, s, "/test-bucket/unmarked/", "", map[string]string{"If-Match": "*"}), 412, "PreconditionFailed")
 }
 
+// TestDirectoryMarkerReadConditionals: a GET on a marker must honor read
+// preconditions instead of silently ignoring them.
+func TestDirectoryMarkerReadConditionals(t *testing.T) {
+	s, _ := testServer(t)
+	if rec := doPut(t, s, "/test-bucket/marked/", "", nil); rec.Code != 200 {
+		t.Fatalf("marker put = %d", rec.Code)
+	}
+
+	// the marker ETag is the empty-body MD5; If-None-Match on it yields 304
+	if rec := doRequestH(t, s, "GET", "/test-bucket/marked/", map[string]string{"If-None-Match": emptyMD5}); rec.Code != 304 {
+		t.Errorf("If-None-Match GET = %d, want 304", rec.Code)
+	}
+	// a non-matching If-Match fails the precondition
+	if rec := doRequestH(t, s, "GET", "/test-bucket/marked/", map[string]string{"If-Match": `"deadbeef"`}); rec.Code != 412 {
+		t.Errorf("If-Match GET = %d, want 412", rec.Code)
+	}
+}
+
 func TestDirectoryMarkerListing(t *testing.T) {
 	s, _ := testServer(t)
 	if rec := doPut(t, s, "/test-bucket/empty-dir/", "", nil); rec.Code != 200 {

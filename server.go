@@ -203,10 +203,11 @@ func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-directory")
-	w.Header().Set("Content-Length", "0")
-	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
 	w.Header().Set("ETag", emptyMD5)
-	w.WriteHeader(http.StatusOK)
+	// ServeContent applies the read preconditions (If-Match, If-None-Match,
+	// If-(Un)Modified-Since) against the ETag and modtime, and sets
+	// Content-Length for the empty body, so they are never silently ignored.
+	http.ServeContent(w, r, "", fi.ModTime(), strings.NewReader(""))
 }
 
 // emptyMD5 is the ETag of a zero-byte body, used for directory markers.
