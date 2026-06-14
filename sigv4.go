@@ -68,7 +68,13 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 		s.error(w, r, status, code, msg)
 		return r, false
 	}
-	resource := strings.TrimPrefix(r.URL.Path, "/")
+	// scope is enforced over "bucket/key", resolved the same way as routing
+	// so virtual hosted style requests keep the bucket in their resource path
+	bucket, objKey := s.resolveBucket(r)
+	resource := bucket
+	if objKey != "" {
+		resource += "/" + objKey
+	}
 	write := r.Method != http.MethodGet && r.Method != http.MethodHead
 	if !key.allows(write, resource) {
 		s.error(w, r, http.StatusForbidden, "AccessDenied", "the api key is not allowed to access this resource")

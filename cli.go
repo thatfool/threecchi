@@ -21,7 +21,7 @@ func (s *stringList) Set(v string) error {
 
 // configKeys are the recognised config keys; setting anything else is
 // rejected so a typo never silently stores dead config.
-var configKeys = []string{"region"}
+var configKeys = []string{"region", "hostname"}
 
 // cliStore opens the store for a CLI command without reconciling, since
 // management commands only touch metadata, not the served files.
@@ -193,6 +193,7 @@ func configList(args []string) {
 	st := cliStore(*data)
 	defer st.Close()
 	fmt.Printf("region = %s\n", st.region())
+	fmt.Printf("hostname = %s\n", st.hostname())
 }
 
 func knownConfigKey(key string) bool {

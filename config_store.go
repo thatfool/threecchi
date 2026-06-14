@@ -124,3 +124,10 @@ func (st *store) region() string {
 	}
 	return defaultRegion
 }
+
+// hostname returns the stored base hostname for virtual hosted style URLs,
+// or "" when unset (path style only).
+func (st *store) hostname() string {
+	v, _ := st.getConfig("hostname")
+	return v
+}

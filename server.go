@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,10 @@ type server struct {
 	// region is what we report (HeadBucket, GetBucketLocation), loaded
 	// from stored config; SigV4 uses the client's scope region instead.
 	region string
+	// hostname enables virtual hosted style routing when set: a request
+	// whose Host is <bucket>.<hostname> takes its bucket from the subdomain.
+	// Empty means path style only.
+	hostname string
 	// anonymous disables SigV4 auth and scope enforcement; a development
 	// flag that accepts every request unsigned.
 	anonymous bool
@@ -35,7 +40,7 @@ type server struct {
 const defaultMinPartSize = 5 << 20
 
 func newServer(data string, st *store) *server {
-	return &server{data: data, st: st, minPartSize: defaultMinPartSize, region: st.region()}
+	return &server{data: data, st: st, minPartSize: defaultMinPartSize, region: st.region(), hostname: st.hostname()}
 }
 
 type apiError struct {
@@ -55,7 +60,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	bucket, key := s.resolveBucket(r)
 	switch {
 	case bucket == "":
 		if r.Method == http.MethodGet {
@@ -81,6 +86,25 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.object(w, r, bucket, key)
 	}
+}
+
+// resolveBucket splits a request into bucket and key. With a hostname
+// configured and a Host of <bucket>.<hostname>, the bucket comes from the
+// subdomain and the whole path is the key (virtual hosted style); otherwise
+// the bucket is the first path segment (path style). Host comparison is
+// case-insensitive and the bucket is lowercased to match validBucketName.
+func (s *server) resolveBucket(r *http.Request) (bucket, key string) {
+	if s.hostname != "" {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if sub, ok := strings.CutSuffix(strings.ToLower(host), "."+strings.ToLower(s.hostname)); ok && sub != "" {
+			return sub, strings.TrimPrefix(r.URL.Path, "/")
+		}
+	}
+	bucket, key, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	return bucket, key
 }
 
 func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key string) {
