@@ -43,3 +43,28 @@ func TestChunkedReaderTruncated(t *testing.T) {
 		t.Errorf("err = %v, want ErrUnexpectedEOF", err)
 	}
 }
+
+// TestChunkedReaderMalformed covers the framing error paths: a non-hex size,
+// a chunk not terminated by CRLF, and a trailer line without a colon.
+func TestChunkedReaderMalformed(t *testing.T) {
+	for _, tc := range []struct{ name, enc string }{
+		{"bad size", "zz\r\nabc\r\n0\r\n\r\n"},
+		{"missing CRLF after data", "3\r\nabcXX0\r\n\r\n"},
+		{"malformed trailer", "3\r\nabc\r\n0\r\nnotaheader\r\n\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := io.ReadAll(NewChunkedReader(strings.NewReader(tc.enc))); err == nil {
+				t.Errorf("%s: expected an error, got none", tc.name)
+			}
+		})
+	}
+}
+
+// TestSignedChunkedReaderBadSize: the signed reader rejects a non-hex size
+// before any signature check.
+func TestSignedChunkedReaderBadSize(t *testing.T) {
+	r := NewSignedChunkedReader(strings.NewReader("zz;chunk-signature=x\r\n"), NewChunkVerifier(testKey, testScope, testDate, "seed"))
+	if _, err := io.ReadAll(r); err == nil {
+		t.Error("expected error on non-hex chunk size")
+	}
+}

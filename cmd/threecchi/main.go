@@ -30,14 +30,23 @@ func main() {
 }
 
 func runServer() {
-	listen := flag.String("listen", ":9000", "listen address")
-	data := flag.String("data", "/data", "directory to serve")
-	minPart := flag.Int64("min-part-size", server.DefaultMinPartSize,
+	debugTest := false
+	args := os.Args[1:]
+	if len(args) > 1 {
+		if args[0] == "debug-test-server-start" {
+			args = args[1:]
+			debugTest = true
+		}
+	}
+	fs := flag.NewFlagSet("", flag.ExitOnError)
+	listen := fs.String("listen", ":9000", "listen address")
+	data := fs.String("data", "/data", "directory to serve")
+	minPart := fs.Int64("min-part-size", server.DefaultMinPartSize,
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
-	anonymous := flag.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
-	fakeSSE := flag.Bool("fake-sse", false, "accept and echo x-amz-server-side-encryption WITHOUT encrypting")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	anonymous := fs.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
+	fakeSSE := fs.Bool("fake-sse", false, "accept and echo x-amz-server-side-encryption WITHOUT encrypting")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	fs.Parse(args)
 
 	if *showVersion {
 		fmt.Println("threecchi " + version.String())
@@ -78,6 +87,10 @@ func runServer() {
 		Addr:              *listen,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if debugTest {
+		fmt.Println("threecchi: exiting, as requested")
+		return
 	}
 	log.Fatal(srv.ListenAndServe())
 }
