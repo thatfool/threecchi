@@ -154,3 +154,40 @@ func TestDirectoryMarkerBatchDelete(t *testing.T) {
 		t.Errorf("marker dir survived batch delete: %v", err)
 	}
 }
+
+// TestResponseHeaderOverrides: response-* query parameters (used on presigned
+// GETs) override the returned headers, including over a directory marker.
+func TestResponseHeaderOverrides(t *testing.T) {
+	s, _ := testServer(t)
+	q := url.Values{
+		"response-content-type":        {"application/json"},
+		"response-content-disposition": {`attachment; filename="h.json"`},
+		"response-cache-control":       {"no-cache"},
+	}.Encode()
+
+	rec := doRequest(t, s, "GET", "/test-bucket/hello.txt?"+q)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want the override application/json", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="h.json"` {
+		t.Errorf("Content-Disposition = %q", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	if rec.Body.String() != "hello world\n" {
+		t.Errorf("body = %q", rec.Body.String())
+	}
+
+	// the same override applies to a directory marker's content type
+	if rec := doPut(t, s, "/test-bucket/dir/", "", nil); rec.Code != 200 {
+		t.Fatalf("marker put = %d", rec.Code)
+	}
+	rec = doRequest(t, s, "GET", "/test-bucket/dir/?response-content-type=text/plain")
+	if got := rec.Header().Get("Content-Type"); got != "text/plain" {
+		t.Errorf("marker Content-Type = %q, want override text/plain", got)
+	}
+}

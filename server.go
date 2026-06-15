@@ -141,8 +141,42 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 	}
 }
 
+// responseOverrideParams map the S3 response-header override query parameters
+// to the response header each one sets. Presigned GETs use them to control how
+// the object comes back, e.g. forcing a download filename.
+var responseOverrideParams = map[string]string{
+	"response-content-type":        "Content-Type",
+	"response-content-language":    "Content-Language",
+	"response-expires":             "Expires",
+	"response-cache-control":       "Cache-Control",
+	"response-content-disposition": "Content-Disposition",
+	"response-content-encoding":    "Content-Encoding",
+}
+
+// getObjectQueryParams is the guardQuery allowlist for GET/HEAD object: only
+// the response-header overrides above.
+var getObjectQueryParams = func() map[string]bool {
+	m := make(map[string]bool, len(responseOverrideParams))
+	for k := range responseOverrideParams {
+		m[k] = true
+	}
+	return m
+}()
+
+// applyResponseOverrides sets response headers from any response-* query
+// parameters, overriding the stored/derived values. Call it after the defaults
+// are set and before ServeContent, so the override wins.
+func applyResponseOverrides(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for param, header := range responseOverrideParams {
+		if v := q.Get(param); v != "" {
+			w.Header().Set(header, v)
+		}
+	}
+}
+
 func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
-	if !s.guardQuery(w, r, nil) {
+	if !s.guardQuery(w, r, getObjectQueryParams) {
 		return
 	}
 	if !s.bucketExists(w, r, bucket) {
@@ -194,6 +228,7 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	if meta.etag != "" {
 		w.Header().Set("ETag", meta.etag)
 	}
+	applyResponseOverrides(w, r)
 	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416,
 	// and with the ETag set also If-Match/If-None-Match/If-Range reads
 	http.ServeContent(w, r, "", fi.ModTime(), f)
@@ -210,6 +245,7 @@ func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 	}
 	w.Header().Set("Content-Type", "application/x-directory")
 	w.Header().Set("ETag", emptyMD5)
+	applyResponseOverrides(w, r)
 	// ServeContent applies the read preconditions (If-Match, If-None-Match,
 	// If-(Un)Modified-Since) against the ETag and modtime, and sets
 	// Content-Length for the empty body, so they are never silently ignored.

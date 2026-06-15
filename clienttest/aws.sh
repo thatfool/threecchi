@@ -82,6 +82,12 @@ aws_objects() {
 		--range bytes=0-4 /work/range.out >/dev/null
 	assert_eq "$(cat "$WORK/range.out")" "hello" "ranged GET returns the requested slice"
 
+	# response-* overrides rewrite response headers (presigned-download use case);
+	# the param rides the signed query string, so this also proves signing tolerates it
+	out="$(aws_run s3api get-object --bucket testbucket --key hello.txt \
+		--response-content-type application/json --query ContentType --output text /work/ovr.out)"
+	assert_eq "$out" "application/json" "response-content-type override rewrites the content type"
+
 	# explicit content-type and user metadata survive a round-trip
 	echo '{}' >"$WORK/meta.json"
 	aws_run s3api put-object --bucket testbucket --key meta.json --body /work/meta.json \
