@@ -119,6 +119,12 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 		return
 	}
 
+	// object tags
+	if q.Has("tagging") && r.Method == http.MethodGet {
+		s.getObjectTagging(w, r, bucket, key)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		s.getObject(w, r, bucket, key)

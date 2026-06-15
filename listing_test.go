@@ -209,10 +209,22 @@ func TestListObjectsErrors(t *testing.T) {
 		{"/alpha-bucket?list-type=2&marker=x", 400, "InvalidArgument"},
 		{"/alpha-bucket?start-after=x", 400, "InvalidArgument"},
 		{"/alpha-bucket?fetch-owner=true", 400, "InvalidArgument"},
-		{"/alpha-bucket/a.txt?tagging", 501, "NotImplemented"},
+		{"/alpha-bucket/missing.txt?tagging", 404, "NoSuchKey"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			checkError(t, doRequest(t, s, "GET", tc.target), tc.status, tc.code)
 		})
+	}
+}
+
+func TestGetObjectTagging(t *testing.T) {
+	s := listingServer(t)
+	rec := doRequest(t, s, "GET", "/alpha-bucket/a.txt?tagging")
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var tag tagging
+	if err := xml.Unmarshal(rec.Body.Bytes(), &tag); err != nil {
+		t.Fatalf("response is not valid Tagging XML: %v", err)
 	}
 }
