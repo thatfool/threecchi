@@ -1,10 +1,15 @@
 # threecchi developer tasks. Unit tests run with plain `go test`; the
 # clienttest targets drive real clients through podman (phase 8).
 
-.PHONY: test vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-boto3 clienttest-up clienttest-down
+.PHONY: test race vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-boto3 clienttest-up clienttest-down
 
 test:
 	go test ./...
+
+# Concurrency check: the suite under the race detector, with the concurrency
+# scenarios repeated to shake out probabilistic races and lock violations.
+race:
+	go test -race -count=5 ./...
 
 vet:
 	go vet ./...
