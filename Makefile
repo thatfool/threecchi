@@ -15,7 +15,7 @@ vet:
 	go vet ./...
 
 build:
-	go build -o threecchi .
+	go build -o threecchi ./cmd/threecchi
 
 # Full container-based client run: bring up, run the aws cli suite, tear down.
 clienttest:

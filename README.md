@@ -15,7 +15,7 @@ In a container:
 
 Or on the host:
 
-    go build
+    go build ./cmd/threecchi
     ./threecchi -data /path/to/data
 
 Verify:
