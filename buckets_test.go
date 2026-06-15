@@ -85,7 +85,7 @@ func TestCreateBucketErrors(t *testing.T) {
 	checkError(t, doPut(t, s, "/UPPER", "", nil), 400, "InvalidBucketName")
 	checkError(t, doPut(t, s, "/xy", "", nil), 400, "InvalidBucketName")
 	// structural rules that break virtual-hosted addressing, like S3
-	checkError(t, doPut(t, s, "/a..b", "", nil), 400, "InvalidBucketName")     // adjacent periods
+	checkError(t, doPut(t, s, "/a..b", "", nil), 400, "InvalidBucketName")        // adjacent periods
 	checkError(t, doPut(t, s, "/192.168.5.4", "", nil), 400, "InvalidBucketName") // IPv4 format
 	// but a dotted, non-IP name is still fine
 	if rec := doPut(t, s, "/my.example.bucket", "", nil); rec.Code != 200 {
