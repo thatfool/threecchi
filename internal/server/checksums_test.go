@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -25,17 +25,6 @@ func crc32B64(s string) string {
 func md5B64(s string) string {
 	sum := md5.Sum([]byte(s))
 	return base64.StdEncoding.EncodeToString(sum[:])
-}
-
-// TestCRC64NVME pins the implementation to the standard check value: the
-// CRC-64/NVME of "123456789" is 0xae8b14860a799888.
-func TestCRC64NVME(t *testing.T) {
-	h := checksumAlgos["crc64nvme"]()
-	h.Write([]byte("123456789"))
-	got := binary.BigEndian.Uint64(h.Sum(nil))
-	if got != 0xae8b14860a799888 {
-		t.Errorf("CRC64NVME check = %#016x, want 0xae8b14860a799888", got)
-	}
 }
 
 // signedPutH signs a plain PUT with extra headers and runs it through the

@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -39,7 +39,7 @@ func TestETagLazyComputeAndCache(t *testing.T) {
 	if et := rec.Header().Get("ETag"); et != want {
 		t.Fatalf("GET ETag = %q, want %q", et, want)
 	}
-	if m, ok := lookupFi(s.st, "test-bucket", "hello.txt", statFor(t, path)); !ok || m.etag != want {
+	if m, ok := lookupFi(s.st, "test-bucket", "hello.txt", statFor(t, path)); !ok || m.Etag != want {
 		t.Errorf("cached row = %+v, %v", m, ok)
 	}
 

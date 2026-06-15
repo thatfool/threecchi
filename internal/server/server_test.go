@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"encoding/xml"
@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 // rawHeader returns the value stored under exactly key (case-sensitive), for
@@ -60,7 +62,7 @@ func testServer(t *testing.T) (*server, string) {
 
 func newServerForTest(t *testing.T, dir string) *server {
 	t.Helper()
-	st, err := openStore(dir)
+	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

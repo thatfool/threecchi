@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"encoding/xml"
@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 type copyObjectResult struct {
@@ -122,14 +124,14 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	}
 	defer os.Remove(tmp)
 
-	meta := objectMeta{etag: etag, sse: sse}
+	meta := store.ObjectMeta{Etag: etag, SSE: sse}
 	if directive == "REPLACE" {
-		meta.contentType = r.Header.Get("Content-Type")
-		meta.userMeta = reqUserMeta
-	} else if src, ok := s.st.lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano()); ok {
+		meta.ContentType = r.Header.Get("Content-Type")
+		meta.UserMeta = reqUserMeta
+	} else if src, ok := s.st.Lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano()); ok {
 		// COPY: inherit the source's stored metadata when fresh
-		meta.contentType = src.contentType
-		meta.userMeta = src.userMeta
+		meta.ContentType = src.ContentType
+		meta.UserMeta = src.UserMeta
 	}
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return

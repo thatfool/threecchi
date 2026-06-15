@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"encoding/base64"
@@ -241,8 +241,8 @@ func (s *server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 		// never triggers hashing
 		if strings.HasSuffix(it.obj.key, "/") {
 			obj.ETag = emptyMD5
-		} else if m, ok := s.st.lookup(bucket, it.obj.key, it.obj.size, it.obj.mod.UnixNano()); ok && m.etag != "" {
-			obj.ETag = m.etag
+		} else if m, ok := s.st.Lookup(bucket, it.obj.key, it.obj.size, it.obj.mod.UnixNano()); ok && m.Etag != "" {
+			obj.ETag = m.Etag
 		}
 		if !v2 || q.Get("fetch-owner") == "true" {
 			obj.Owner = &fakeOwner

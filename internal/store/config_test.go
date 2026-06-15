@@ -1,97 +1,55 @@
-package main
+package store
 
 import (
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
 
-func TestStoreConfigRegion(t *testing.T) {
-	s, dir := testServer(t)
-	if got := s.st.region(); got != "us-east-1" {
-		t.Errorf("default region = %q, want us-east-1", got)
-	}
-
-	if err := s.st.setConfig("region", "eu-central-1"); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.st.region(); got != "eu-central-1" {
-		t.Errorf("region after set = %q", got)
-	}
-
-	// an explicitly empty value still resolves to the default
-	if err := s.st.setConfig("region", ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.st.region(); got != "us-east-1" {
-		t.Errorf("region set empty = %q, want default us-east-1", got)
-	}
-	if err := s.st.setConfig("region", "eu-central-1"); err != nil {
-		t.Fatal(err)
-	}
-
-	// a freshly built server reads the stored region and reports it
-	s2 := newServer(dir, s.st)
-	s2.anonymous = true
-	rec := httptest.NewRecorder()
-	s2.ServeHTTP(rec, httptest.NewRequest("HEAD", "/test-bucket", nil))
-	if got := rec.Header().Get("X-Amz-Bucket-Region"); got != "eu-central-1" {
-		t.Errorf("HeadBucket region = %q, want eu-central-1", got)
-	}
-
-	rec = httptest.NewRecorder()
-	s2.ServeHTTP(rec, httptest.NewRequest("GET", "/test-bucket?location", nil))
-	if body := rec.Body.String(); !strings.Contains(body, "eu-central-1") {
-		t.Errorf("GetBucketLocation body = %s, want eu-central-1", body)
-	}
-}
-
 func TestStoreAPIKeys(t *testing.T) {
-	s, _ := testServer(t)
+	st, _ := newTestStore(t)
 
-	k := apiKey{
-		id:      "AKID",
-		secret:  "shh",
-		read:    []string{"bucket/.*"},
-		write:   []string{"bucket/private/.*"},
-		created: time.Now(),
+	k := APIKey{
+		ID:      "AKID",
+		Secret:  "shh",
+		Read:    []string{"bucket/.*"},
+		Write:   []string{"bucket/private/.*"},
+		Created: time.Now(),
 	}
-	if err := s.st.putAPIKey(k); err != nil {
+	if err := st.PutAPIKey(k); err != nil {
 		t.Fatal(err)
 	}
 
 	// a second put with the same id is rejected, not silently overwritten
-	if err := s.st.putAPIKey(apiKey{id: "AKID", secret: "other", created: time.Now()}); err == nil {
-		t.Error("duplicate putAPIKey succeeded, want unique-constraint error")
+	if err := st.PutAPIKey(APIKey{ID: "AKID", Secret: "other", Created: time.Now()}); err == nil {
+		t.Error("duplicate PutAPIKey succeeded, want unique-constraint error")
 	}
 
-	got, ok := s.st.getAPIKey("AKID")
-	if !ok || got.secret != "shh" || len(got.read) != 1 || got.read[0] != "bucket/.*" ||
-		len(got.write) != 1 || got.write[0] != "bucket/private/.*" {
-		t.Fatalf("getAPIKey = %+v, %v", got, ok)
+	got, ok := st.GetAPIKey("AKID")
+	if !ok || got.Secret != "shh" || len(got.Read) != 1 || got.Read[0] != "bucket/.*" ||
+		len(got.Write) != 1 || got.Write[0] != "bucket/private/.*" {
+		t.Fatalf("GetAPIKey = %+v, %v", got, ok)
 	}
 
-	if list := s.st.listAPIKeys(); len(list) != 1 || list[0].id != "AKID" {
-		t.Fatalf("listAPIKeys = %+v", list)
+	if list := st.ListAPIKeys(); len(list) != 1 || list[0].ID != "AKID" {
+		t.Fatalf("ListAPIKeys = %+v", list)
 	}
 
 	// a key with no scopes round-trips as empty slices, not null
-	if err := s.st.putAPIKey(apiKey{id: "BARE", secret: "x", created: time.Now()}); err != nil {
+	if err := st.PutAPIKey(APIKey{ID: "BARE", Secret: "x", Created: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if bare, ok := s.st.getAPIKey("BARE"); !ok || len(bare.read) != 0 || len(bare.write) != 0 {
+	if bare, ok := st.GetAPIKey("BARE"); !ok || len(bare.Read) != 0 || len(bare.Write) != 0 {
 		t.Errorf("bare key = %+v, %v", bare, ok)
 	}
 
-	ok, err := s.st.deleteAPIKey("AKID")
+	ok, err := st.DeleteAPIKey("AKID")
 	if err != nil || !ok {
-		t.Fatalf("deleteAPIKey = %v, %v", ok, err)
+		t.Fatalf("DeleteAPIKey = %v, %v", ok, err)
 	}
-	if _, ok := s.st.getAPIKey("AKID"); ok {
+	if _, ok := st.GetAPIKey("AKID"); ok {
 		t.Error("key survived delete")
 	}
-	if ok, _ := s.st.deleteAPIKey("nope"); ok {
+	if ok, _ := st.DeleteAPIKey("nope"); ok {
 		t.Error("delete of missing key reported success")
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 // stringList collects a repeatable string flag, e.g. -read used twice.
@@ -25,8 +27,8 @@ var configKeys = []string{"region", "hostname"}
 
 // cliStore opens the store for a CLI command without reconciling, since
 // management commands only touch metadata, not the served files.
-func cliStore(data string) *store {
-	st, err := openStore(data)
+func cliStore(data string) *store.Store {
+	st, err := store.Open(data)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -73,14 +75,14 @@ func keyAdd(args []string) {
 
 	st := cliStore(*data)
 	defer st.Close()
-	if _, ok := st.getAPIKey(*id); ok {
+	if _, ok := st.GetAPIKey(*id); ok {
 		log.Fatalf("api key %q already exists; remove it first", *id)
 	}
-	k := apiKey{id: *id, secret: *secret, read: read, write: write, created: time.Now()}
-	if err := st.putAPIKey(k); err != nil {
+	k := store.APIKey{ID: *id, Secret: *secret, Read: read, Write: write, Created: time.Now()}
+	if err := st.PutAPIKey(k); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("access key id: %s\nsecret key:    %s\n", k.id, k.secret)
+	fmt.Printf("access key id: %s\nsecret key:    %s\n", k.ID, k.Secret)
 }
 
 func keyList(args []string) {
@@ -90,13 +92,13 @@ func keyList(args []string) {
 
 	st := cliStore(*data)
 	defer st.Close()
-	keys := st.listAPIKeys()
+	keys := st.ListAPIKeys()
 	if len(keys) == 0 {
 		fmt.Println("no api keys")
 		return
 	}
 	for _, k := range keys {
-		fmt.Printf("%s\n  read:  %s\n  write: %s\n", k.id, scopeStr(k.read), scopeStr(k.write))
+		fmt.Printf("%s\n  read:  %s\n  write: %s\n", k.ID, scopeStr(k.Read), scopeStr(k.Write))
 	}
 }
 
@@ -117,7 +119,7 @@ func keyRemove(args []string) {
 
 	st := cliStore(*data)
 	defer st.Close()
-	ok, err := st.deleteAPIKey(fs.Arg(0))
+	ok, err := st.DeleteAPIKey(fs.Arg(0))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -157,7 +159,7 @@ func configSet(args []string) {
 
 	st := cliStore(*data)
 	defer st.Close()
-	if err := st.setConfig(key, value); err != nil {
+	if err := st.SetConfig(key, value); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("%s = %s\n", key, value)
@@ -175,9 +177,9 @@ func configGet(args []string) {
 	defer st.Close()
 	switch key := fs.Arg(0); key {
 	case "region":
-		fmt.Println(st.region()) // effective value: default when unset or empty
+		fmt.Println(st.Region()) // effective value: default when unset or empty
 	default:
-		if v, ok := st.getConfig(key); ok {
+		if v, ok := st.GetConfig(key); ok {
 			fmt.Println(v)
 		} else {
 			fmt.Println("(unset)")
@@ -192,8 +194,8 @@ func configList(args []string) {
 
 	st := cliStore(*data)
 	defer st.Close()
-	fmt.Printf("region = %s\n", st.region())
-	fmt.Printf("hostname = %s\n", st.hostname())
+	fmt.Printf("region = %s\n", st.Region())
+	fmt.Printf("hostname = %s\n", st.Hostname())
 }
 
 func knownConfigKey(key string) bool {

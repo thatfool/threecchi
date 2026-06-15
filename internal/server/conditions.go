@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 // hasETagValue reports whether a precondition header carries an actual ETag
@@ -47,8 +49,8 @@ func (s *server) objectETag(bucket, key string, wantETag bool) (exists bool, eta
 	if !wantETag {
 		return true, ""
 	}
-	if m, ok := s.st.lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano()); ok && m.etag != "" {
-		return true, m.etag
+	if m, ok := s.st.Lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano()); ok && m.Etag != "" {
+		return true, m.Etag
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -60,7 +62,7 @@ func (s *server) objectETag(bucket, key string, wantETag bool) (exists bool, eta
 		return true, ""
 	}
 	etag = fmt.Sprintf(`"%x"`, h.Sum(nil))
-	s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), objectMeta{etag: etag})
+	s.st.Upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), store.ObjectMeta{Etag: etag})
 	return true, etag
 }
 

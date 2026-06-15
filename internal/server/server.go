@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -13,11 +13,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"codeberg.org/snokatt/threecchi/internal/sigv4"
+	"codeberg.org/snokatt/threecchi/internal/store"
+	"codeberg.org/snokatt/threecchi/internal/version"
 )
 
 type server struct {
 	data string
-	st   *store
+	st   *store.Store
 	// minPartSize is the minimum size of a non-final multipart part,
 	// enforced at CompleteMultipartUpload like real S3. 0 disables it.
 	minPartSize int64
@@ -40,11 +44,29 @@ type server struct {
 	writeMu sync.Mutex
 }
 
-// defaultMinPartSize is S3's 5 MiB minimum for non-final multipart parts.
-const defaultMinPartSize = 5 << 20
+// DefaultMinPartSize is S3's 5 MiB minimum for non-final multipart parts.
+const DefaultMinPartSize = 5 << 20
 
-func newServer(data string, st *store) *server {
-	return &server{data: data, st: st, minPartSize: defaultMinPartSize, region: st.region(), hostname: st.hostname()}
+func newServer(data string, st *store.Store) *server {
+	return &server{data: data, st: st, minPartSize: DefaultMinPartSize, region: st.Region(), hostname: st.Hostname()}
+}
+
+// Options configure a server built by New.
+type Options struct {
+	MinPartSize int64
+	Anonymous   bool
+	FakeSSE     bool
+}
+
+// New builds the HTTP handler serving data, backed by st. It returns the
+// handler (already wrapped to preserve S3's ETag header casing) and the
+// region the server reports, for logging.
+func New(data string, st *store.Store, opts Options) (http.Handler, string) {
+	s := newServer(data, st)
+	s.minPartSize = opts.MinPartSize
+	s.anonymous = opts.Anonymous
+	s.fakeSSE = opts.FakeSSE
+	return fixETagCase(s), s.region
 }
 
 type apiError struct {
@@ -56,7 +78,7 @@ type apiError struct {
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Server", serverHeader)
+	w.Header().Set("Server", version.ServerHeader)
 	w.Header().Set("X-Amz-Request-Id", rand.Text())
 
 	r, ok := s.authenticate(w, r)
@@ -210,29 +232,29 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 
 	// fresh metadata row, if any, supplies the stored content type and
 	// user metadata; a stale/absent row falls back to guessing
-	meta, ok := s.st.lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano())
-	if !ok || meta.etag == "" {
+	meta, ok := s.st.Lookup(bucket, key, fi.Size(), fi.ModTime().UnixNano())
+	if !ok || meta.Etag == "" {
 		h := md5.New()
 		if _, err := io.Copy(h, f); err == nil {
 			if _, err := f.Seek(0, io.SeekStart); err == nil {
-				meta.etag = fmt.Sprintf(`"%x"`, h.Sum(nil))
-				s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
+				meta.Etag = fmt.Sprintf(`"%x"`, h.Sum(nil))
+				s.st.Upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
 			}
 		}
 	}
 
-	ct := meta.contentType
+	ct := meta.ContentType
 	if ct == "" {
 		if ct = mime.TypeByExtension(filepath.Ext(key)); ct == "" {
 			ct = "application/octet-stream"
 		}
 	}
 	w.Header().Set("Content-Type", ct)
-	writeUserMeta(w, meta.userMeta)
-	if meta.etag != "" {
-		w.Header().Set("ETag", meta.etag)
+	writeUserMeta(w, meta.UserMeta)
+	if meta.Etag != "" {
+		w.Header().Set("ETag", meta.Etag)
 	}
-	echoSSE(w, meta.sse)
+	echoSSE(w, meta.SSE)
 	applyResponseOverrides(w, r)
 	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416,
 	// and with the ETag set also If-Match/If-None-Match/If-Range reads
@@ -259,9 +281,6 @@ func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 
 // emptyMD5 is the ETag of a zero-byte body, used for directory markers.
 const emptyMD5 = `"d41d8cd98f00b204e9800998ecf8427e"`
-
-// defaultRegion is the region reported when none is configured.
-const defaultRegion = "us-east-1"
 
 // bucketExists validates the name and checks the directory, writing the
 // appropriate error response if either fails.
@@ -320,7 +339,7 @@ func (s *server) getBucketLocation(w http.ResponseWriter, r *http.Request, bucke
 	}
 	// S3 quirk: us-east-1 is reported as an empty LocationConstraint
 	var lc locationConstraint
-	if s.region != defaultRegion {
+	if s.region != store.DefaultRegion {
 		lc.Value = s.region
 	}
 	s.xml(w, lc)
@@ -343,7 +362,7 @@ func (s *server) getBucketVersioning(w http.ResponseWriter, r *http.Request, buc
 // signing params are authentication, already consumed by authenticate.
 func (s *server) guardQuery(w http.ResponseWriter, r *http.Request, allowed map[string]bool) bool {
 	for k := range r.URL.Query() {
-		if k == "x-id" || presignParams[k] {
+		if k == "x-id" || sigv4.PresignParams[k] {
 			continue
 		}
 		if !allowed[k] {

@@ -1,4 +1,6 @@
-package main
+// Package checksum validates optional request checksums (Content-MD5 and the
+// x-amz-checksum-* algorithms) against the decoded payload.
+package checksum
 
 import (
 	"bytes"
@@ -25,19 +27,19 @@ var checksumAlgos = map[string]func() hash.Hash{
 	"sha256":    sha256.New,
 }
 
-// checksumValidator checks an optional request checksum against the decoded
+// Validator checks an optional request checksum against the decoded
 // payload: Content-MD5 and/or one x-amz-checksum-* algorithm, the latter
 // carried either as a header or as an aws-chunked trailer.
-type checksumValidator struct {
+type Validator struct {
 	contentMD5  string    // base64 expected MD5, "" if no Content-MD5 header
 	algo        hash.Hash // the x-amz-checksum algorithm, nil if none
 	algoName    string    // header/trailer name, e.g. "x-amz-checksum-crc32"
 	fromTrailer bool      // expected value arrives as a trailer, not a header
 }
 
-// newChecksumValidator returns nil when the request carries nothing to check.
-func newChecksumValidator(r *http.Request) *checksumValidator {
-	c := &checksumValidator{contentMD5: r.Header.Get("Content-MD5")}
+// NewValidator returns nil when the request carries nothing to check.
+func NewValidator(r *http.Request) *Validator {
+	c := &Validator{contentMD5: r.Header.Get("Content-MD5")}
 	for suffix, newHash := range checksumAlgos {
 		name := "x-amz-checksum-" + suffix
 		if r.Header.Get(name) != "" {
@@ -60,10 +62,14 @@ func newChecksumValidator(r *http.Request) *checksumValidator {
 	return c
 }
 
-// validate compares the computed digests against the client's. trailers may
+// Hash returns the running x-amz-checksum hash to feed payload bytes into, or
+// nil when no such algorithm was requested.
+func (c *Validator) Hash() hash.Hash { return c.algo }
+
+// Validate compares the computed digests against the client's. trailers may
 // be nil for a non-chunked body. It returns an S3 error code and message,
 // and false, on any mismatch.
-func (c *checksumValidator) validate(r *http.Request, trailers http.Header, md5sum []byte) (code, msg string, ok bool) {
+func (c *Validator) Validate(r *http.Request, trailers http.Header, md5sum []byte) (code, msg string, ok bool) {
 	if c.contentMD5 != "" {
 		want, err := base64.StdEncoding.DecodeString(c.contentMD5)
 		if err != nil || len(want) != md5.Size {

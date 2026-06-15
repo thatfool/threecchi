@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -9,6 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"codeberg.org/snokatt/threecchi/internal/awschunked"
+	"codeberg.org/snokatt/threecchi/internal/checksum"
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
@@ -50,7 +54,7 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 	defer os.Remove(tmp) // no-op after successful rename
 
-	meta := objectMeta{etag: etag, contentType: r.Header.Get("Content-Type"), userMeta: userMeta, sse: sse}
+	meta := store.ObjectMeta{Etag: etag, ContentType: r.Header.Get("Content-Type"), UserMeta: userMeta, SSE: sse}
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return
 	}
@@ -83,7 +87,7 @@ func (s *server) putDirectoryMarker(w http.ResponseWriter, r *http.Request, buck
 		s.error(w, r, http.StatusConflict, "KeyConflict", "a parent of the key is an existing object")
 		return
 	}
-	s.st.invalidate(bucket, key)
+	s.st.Invalidate(bucket, key)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -102,10 +106,10 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 		return "", "", false
 	}
 	h := md5.New()
-	cv := newChecksumValidator(r)
+	cv := checksum.NewValidator(r)
 	writers := []io.Writer{tmp, h}
-	if cv != nil && cv.algo != nil {
-		writers = append(writers, cv.algo)
+	if cv != nil && cv.Hash() != nil {
+		writers = append(writers, cv.Hash())
 	}
 	_, err = io.Copy(io.MultiWriter(writers...), src)
 	if cerr := tmp.Close(); err == nil {
@@ -113,7 +117,7 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
-		if errors.Is(err, errChunkSignature) {
+		if errors.Is(err, awschunked.ErrChunkSignature) {
 			s.error(w, r, http.StatusForbidden, "SignatureDoesNotMatch",
 				"the request signature we calculated does not match the signature you provided")
 		} else {
@@ -127,7 +131,7 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 		if ts, ok := src.(interface{ Trailers() http.Header }); ok {
 			trailers = ts.Trailers() // available only after the body is fully read
 		}
-		if code, msg, vok := cv.validate(r, trailers, md5sum); !vok {
+		if code, msg, vok := cv.Validate(r, trailers, md5sum); !vok {
 			os.Remove(tmp.Name())
 			s.error(w, r, http.StatusBadRequest, code, msg)
 			return "", "", false
@@ -139,7 +143,7 @@ func (s *server) spoolTemp(w http.ResponseWriter, r *http.Request, src io.Reader
 // commitObject moves tmp into place, evaluating existence conditionals
 // atomically with the rename, and records the metadata row. Writes the
 // error response on failure.
-func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch string, meta objectMeta) bool {
+func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, key, tmp, ifNoneMatch, ifMatch string, meta store.ObjectMeta) bool {
 	dst := filepath.Join(s.data, bucket, filepath.FromSlash(key))
 
 	s.writeMu.Lock()
@@ -165,9 +169,9 @@ func (s *server) commitObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		return false
 	}
 	if fi, err := os.Stat(dst); err == nil {
-		s.st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
+		s.st.Upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), meta)
 	} else {
-		s.st.invalidate(bucket, key)
+		s.st.Invalidate(bucket, key)
 	}
 	return true
 }
@@ -201,7 +205,7 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		if fi, err := os.Stat(path); err == nil && fi.IsDir() && os.Remove(path) == nil {
 			pruneEmptyParents(path, bucketDir)
 		}
-		s.st.invalidate(bucket, key)
+		s.st.Invalidate(bucket, key)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -211,7 +215,7 @@ func (s *server) deleteObject(w http.ResponseWriter, r *http.Request, bucket, ke
 			return
 		}
 		pruneEmptyParents(path, bucketDir)
-		s.st.invalidate(bucket, key)
+		s.st.Invalidate(bucket, key)
 	}
 	// deleting a missing key is a success, matching S3
 	w.WriteHeader(http.StatusNoContent)

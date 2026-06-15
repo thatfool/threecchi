@@ -1,14 +1,15 @@
-package main
+package version
 
 const (
-	version  = "0.3.0"
+	// Version is the release number reported by the server and CLI.
+	Version  = "0.3.0"
 	codename = "Katachi"
 )
 
-// versionString is the human-readable form, e.g. `0.1.0 "Hina"`.
-func versionString() string {
-	return version + ` "` + codename + `"`
+// String is the human-readable form, e.g. `0.1.0 "Hina"`.
+func String() string {
+	return Version + ` "` + codename + `"`
 }
 
-// serverHeader identifies threecchi in the HTTP Server response header.
-const serverHeader = "threecchi/" + version
+// ServerHeader identifies threecchi in the HTTP Server response header.
+const ServerHeader = "threecchi/" + Version

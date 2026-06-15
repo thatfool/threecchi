@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"crypto/md5"
@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 // --- XML shapes ---
@@ -76,24 +78,6 @@ type listMultipartUploadsResult struct {
 	Uploads     []uploadEntry `xml:"Upload"`
 }
 
-// --- store rows ---
-
-type uploadRow struct {
-	id          string
-	bucket      string
-	key         string
-	initiated   time.Time
-	contentType string
-	userMeta    string
-	sse         string
-}
-
-type partRow struct {
-	number int
-	etag   string
-	size   int64
-}
-
 func (s *server) uploadDir(uploadID string) string {
 	return filepath.Join(s.data, ".threecchi", "uploads", uploadID)
 }
@@ -138,7 +122,7 @@ func (s *server) createMultipartUpload(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 	id := strings.ToLower(rand.Text())
-	if err := s.st.createUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta, sse); err != nil {
+	if err := s.st.CreateUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta, sse); err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not initiate upload")
 		return
 	}
@@ -159,8 +143,8 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 		s.uploadPartCopy(w, r, bucket, key, uploadID, pn)
 		return
 	}
-	up, ok := s.st.uploadInfo(uploadID)
-	if !ok || up.bucket != bucket || up.key != key {
+	up, ok := s.st.UploadInfo(uploadID)
+	if !ok || up.Bucket != bucket || up.Key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
 		return
 	}
@@ -189,7 +173,7 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store part")
 		return
 	}
-	s.st.putPart(uploadID, pn, etag, fi.Size())
+	s.st.PutPart(uploadID, pn, etag, fi.Size())
 	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
 }
@@ -200,8 +184,8 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 // multipart threshold. The part's ETag is the MD5 of the copied bytes, so it
 // completes exactly like a normally uploaded part.
 func (s *server) uploadPartCopy(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string, pn int) {
-	up, ok := s.st.uploadInfo(uploadID)
-	if !ok || up.bucket != bucket || up.key != key {
+	up, ok := s.st.UploadInfo(uploadID)
+	if !ok || up.Bucket != bucket || up.Key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
 		return
 	}
@@ -289,7 +273,7 @@ func (s *server) uploadPartCopy(w http.ResponseWriter, r *http.Request, bucket, 
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store part")
 		return
 	}
-	s.st.putPart(uploadID, pn, etag, fi2.Size())
+	s.st.PutPart(uploadID, pn, etag, fi2.Size())
 	s.xml(w, copyPartResult{
 		LastModified: srcFi.ModTime().UTC().Format(s3TimeFormat),
 		ETag:         etag,
@@ -320,8 +304,8 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
 		return
 	}
-	up, ok := s.st.uploadInfo(uploadID)
-	if !ok || up.bucket != bucket || up.key != key {
+	up, ok := s.st.UploadInfo(uploadID)
+	if !ok || up.Bucket != bucket || up.Key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
 		return
 	}
@@ -336,7 +320,7 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	stored := s.st.partsMap(uploadID)
+	stored := s.st.PartsMap(uploadID)
 
 	tmp, err := os.CreateTemp(filepath.Join(s.data, ".threecchi", "tmp"), "complete-*")
 	if err != nil {
@@ -355,19 +339,19 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 		}
 		prev = p.PartNumber
 		sp, ok := stored[p.PartNumber]
-		if !ok || trimETag(sp.etag) != trimETag(p.ETag) {
+		if !ok || trimETag(sp.ETag) != trimETag(p.ETag) {
 			tmp.Close()
 			s.error(w, r, http.StatusBadRequest, "InvalidPart", fmt.Sprintf("part %d is missing or its ETag does not match", p.PartNumber))
 			return
 		}
 		// every part except the last must meet the minimum, like real S3
-		if s.minPartSize > 0 && i < len(req.Parts)-1 && sp.size < s.minPartSize {
+		if s.minPartSize > 0 && i < len(req.Parts)-1 && sp.Size < s.minPartSize {
 			tmp.Close()
 			s.error(w, r, http.StatusBadRequest, "EntityTooSmall",
 				fmt.Sprintf("part %d is smaller than the %d byte minimum", p.PartNumber, s.minPartSize))
 			return
 		}
-		raw, derr := hex.DecodeString(trimETag(sp.etag))
+		raw, derr := hex.DecodeString(trimETag(sp.ETag))
 		if derr != nil {
 			tmp.Close()
 			s.error(w, r, http.StatusInternalServerError, "InternalError", "corrupt part metadata")
@@ -396,15 +380,15 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 
 	sum := md5.Sum(digests)
 	finalETag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sum[:]), len(req.Parts))
-	meta := objectMeta{etag: finalETag, contentType: up.contentType, userMeta: up.userMeta, sse: up.sse}
+	meta := store.ObjectMeta{Etag: finalETag, ContentType: up.ContentType, UserMeta: up.UserMeta, SSE: up.SSE}
 	// honor conditional writes on completion (e.g. If-None-Match:* locking)
 	if !s.commitObject(w, r, bucket, key, tmp.Name(), r.Header.Get("If-None-Match"), r.Header.Get("If-Match"), meta) {
 		return
 	}
-	s.st.deleteUpload(uploadID)
+	s.st.DeleteUpload(uploadID)
 	os.RemoveAll(s.uploadDir(uploadID))
 
-	echoSSE(w, up.sse)
+	echoSSE(w, up.SSE)
 	s.xml(w, completeMultipartUploadResult{
 		Location: "/" + bucket + "/" + key,
 		Bucket:   bucket,
@@ -417,12 +401,12 @@ func (s *server) abortMultipartUpload(w http.ResponseWriter, r *http.Request, bu
 	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
 		return
 	}
-	up, ok := s.st.uploadInfo(uploadID)
-	if !ok || up.bucket != bucket || up.key != key {
+	up, ok := s.st.UploadInfo(uploadID)
+	if !ok || up.Bucket != bucket || up.Key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
 		return
 	}
-	s.st.deleteUpload(uploadID)
+	s.st.DeleteUpload(uploadID)
 	os.RemoveAll(s.uploadDir(uploadID))
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -431,21 +415,21 @@ func (s *server) listParts(w http.ResponseWriter, r *http.Request, bucket, key, 
 	if !s.guardQuery(w, r, map[string]bool{"uploadId": true}) {
 		return
 	}
-	up, ok := s.st.uploadInfo(uploadID)
-	if !ok || up.bucket != bucket || up.key != key {
+	up, ok := s.st.UploadInfo(uploadID)
+	if !ok || up.Bucket != bucket || up.Key != key {
 		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
 		return
 	}
 	res := listPartsResult{Bucket: bucket, Key: key, UploadID: uploadID, StorageClass: "STANDARD"}
-	for _, p := range s.st.listPartRows(uploadID) {
+	for _, p := range s.st.ListPartRows(uploadID) {
 		mod := time.Now()
-		if fi, err := os.Stat(filepath.Join(s.uploadDir(uploadID), strconv.Itoa(p.number))); err == nil {
+		if fi, err := os.Stat(filepath.Join(s.uploadDir(uploadID), strconv.Itoa(p.Number))); err == nil {
 			mod = fi.ModTime()
 		}
 		res.Parts = append(res.Parts, listPartEntry{
-			PartNumber:   p.number,
-			ETag:         p.etag,
-			Size:         p.size,
+			PartNumber:   p.Number,
+			ETag:         p.ETag,
+			Size:         p.Size,
 			LastModified: mod.UTC().Format(s3TimeFormat),
 		})
 	}
@@ -460,11 +444,11 @@ func (s *server) listMultipartUploads(w http.ResponseWriter, r *http.Request, bu
 		return
 	}
 	res := listMultipartUploadsResult{Bucket: bucket}
-	for _, u := range s.st.listUploadRows(bucket) {
+	for _, u := range s.st.ListUploadRows(bucket) {
 		res.Uploads = append(res.Uploads, uploadEntry{
-			Key:       u.key,
-			UploadID:  u.id,
-			Initiated: u.initiated.UTC().Format(s3TimeFormat),
+			Key:       u.Key,
+			UploadID:  u.ID,
+			Initiated: u.Initiated.UTC().Format(s3TimeFormat),
 		})
 	}
 	s.xml(w, res)

@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"database/sql"
@@ -10,25 +10,28 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// DefaultRegion is the region reported when none is configured.
+const DefaultRegion = "us-east-1"
+
 // two databases live under .threecchi/. db is a disposable cache (objects and
-// in-flight uploads) that reconcile can rebuild from the filesystem; state
+// in-flight uploads) that Reconcile can rebuild from the filesystem; state
 // holds the authoritative config and credentials that nothing else can
 // regenerate. Splitting them lets the cache be lost or rebuilt without taking
 // the irreplaceable rows with it, and lets each pick its own durability.
-type store struct {
+type Store struct {
 	db    *sql.DB // cache: objects, uploads, upload_parts
 	state *sql.DB // authoritative: config, api_keys
 	data  string
 }
 
-type objectMeta struct {
-	etag        string
-	contentType string
-	userMeta    string // JSON-encoded x-amz-meta-* map, phase 4d
-	sse         string // requested x-amz-server-side-encryption; only set in -fake-sse mode (we never encrypt)
+type ObjectMeta struct {
+	Etag        string
+	ContentType string
+	UserMeta    string // JSON-encoded x-amz-meta-* map, phase 4d
+	SSE         string // requested x-amz-server-side-encryption; only set in -fake-sse mode (we never encrypt)
 }
 
-// cacheSchema holds rows that reconcile can regenerate from the filesystem.
+// cacheSchema holds rows that Reconcile can regenerate from the filesystem.
 const cacheSchema = `
 CREATE TABLE IF NOT EXISTS objects (
 	bucket       TEXT    NOT NULL,
@@ -77,7 +80,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 PRAGMA user_version = 1;
 `
 
-func openStore(data string) (*store, error) {
+func Open(data string) (*Store, error) {
 	dir := filepath.Join(data, ".threecchi")
 	// 0700: the db holds API key secrets, keep it off other users.
 	// Chmod too, in case the dir predates this and was created 0755.
@@ -132,7 +135,7 @@ func openStore(data string) (*store, error) {
 			return nil, err
 		}
 	}
-	st := &store{db: db, state: state, data: data}
+	st := &Store{db: db, state: state, data: data}
 	if err := st.migrateLegacyState(cachePath); err != nil {
 		db.Close()
 		state.Close()
@@ -141,7 +144,7 @@ func openStore(data string) (*store, error) {
 	return st, nil
 }
 
-func (st *store) Close() error {
+func (st *Store) Close() error {
 	err := st.db.Close()
 	if serr := st.state.Close(); err == nil {
 		err = serr
@@ -153,7 +156,7 @@ func (st *store) Close() error {
 // database into state.db, then drops them from the cache so secrets stop
 // lingering there. Runs once: the drop removes the source tables. A fresh
 // install has no such tables, so this is a no-op there.
-func (st *store) migrateLegacyState(cachePath string) error {
+func (st *Store) migrateLegacyState(cachePath string) error {
 	if _, err := st.state.Exec(`ATTACH DATABASE ? AS legacy`, cachePath); err != nil {
 		return err
 	}
@@ -189,10 +192,10 @@ func (st *store) migrateLegacyState(cachePath string) error {
 	return nil
 }
 
-// reconcile prunes rows whose backing file is gone or changed, clears upload
+// Reconcile prunes rows whose backing file is gone or changed, clears upload
 // temp files left behind by a crash, and removes part directories with no
 // matching upload row. No hashing happens here.
-func (st *store) reconcile() error {
+func (st *Store) Reconcile() error {
 	os.RemoveAll(filepath.Join(st.data, ".threecchi", "tmp"))
 	st.sweepOrphanUploads()
 
@@ -263,21 +266,21 @@ func addColumnIfMissing(db *sql.DB, table, column, decl string) error {
 	return err
 }
 
-// lookup returns the metadata row only if it is fresh for the given file.
-func (st *store) lookup(bucket, key string, size, mtime int64) (objectMeta, bool) {
-	var m objectMeta
+// Lookup returns the metadata row only if it is fresh for the given file.
+func (st *Store) Lookup(bucket, key string, size, mtime int64) (ObjectMeta, bool) {
+	var m ObjectMeta
 	var rowSize, rowMtime int64
 	err := st.db.QueryRow(
 		`SELECT size, mtime, etag, content_type, user_meta, sse_algorithm FROM objects WHERE bucket=? AND key=?`,
 		bucket, key,
-	).Scan(&rowSize, &rowMtime, &m.etag, &m.contentType, &m.userMeta, &m.sse)
+	).Scan(&rowSize, &rowMtime, &m.Etag, &m.ContentType, &m.UserMeta, &m.SSE)
 	if err != nil || rowSize != size || rowMtime != mtime {
-		return objectMeta{}, false
+		return ObjectMeta{}, false
 	}
 	return m, true
 }
 
-func (st *store) upsert(bucket, key string, size, mtime int64, m objectMeta) {
+func (st *Store) Upsert(bucket, key string, size, mtime int64, m ObjectMeta) {
 	_, err := st.db.Exec(`
 		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta, sse_algorithm)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -285,19 +288,19 @@ func (st *store) upsert(bucket, key string, size, mtime int64, m objectMeta) {
 			size=excluded.size, mtime=excluded.mtime, etag=excluded.etag,
 			content_type=excluded.content_type, user_meta=excluded.user_meta,
 			sse_algorithm=excluded.sse_algorithm`,
-		bucket, key, size, mtime, m.etag, m.contentType, m.userMeta, m.sse)
+		bucket, key, size, mtime, m.Etag, m.ContentType, m.UserMeta, m.SSE)
 	if err != nil {
 		log.Printf("store: upsert %s/%s: %v", bucket, key, err)
 	}
 }
 
-func (st *store) invalidate(bucket, key string) {
+func (st *Store) Invalidate(bucket, key string) {
 	if _, err := st.db.Exec(`DELETE FROM objects WHERE bucket=? AND key=?`, bucket, key); err != nil {
 		log.Printf("store: invalidate %s/%s: %v", bucket, key, err)
 	}
 }
 
-func (st *store) invalidateBucket(bucket string) {
+func (st *Store) InvalidateBucket(bucket string) {
 	if _, err := st.db.Exec(`DELETE FROM objects WHERE bucket=?`, bucket); err != nil {
 		log.Printf("store: invalidate bucket %s: %v", bucket, err)
 	}

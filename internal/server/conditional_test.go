@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"net/http"
@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"codeberg.org/snokatt/threecchi/internal/store"
 )
 
 var fixedModTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -103,7 +105,7 @@ func TestHeadBucket(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if reg := rec.Header().Get("X-Amz-Bucket-Region"); reg != defaultRegion {
+	if reg := rec.Header().Get("X-Amz-Bucket-Region"); reg != store.DefaultRegion {
 		t.Errorf("X-Amz-Bucket-Region = %q", reg)
 	}
 

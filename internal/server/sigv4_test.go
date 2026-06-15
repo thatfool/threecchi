@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"codeberg.org/snokatt/threecchi/internal/store"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -33,7 +34,7 @@ func authedServer(t *testing.T, read, write []string) (*server, string) {
 	if write == nil {
 		write = []string{".*"}
 	}
-	if err := s.st.putAPIKey(apiKey{id: testAccessKey, secret: testSecret, read: read, write: write, created: time.Now()}); err != nil {
+	if err := s.st.PutAPIKey(store.APIKey{ID: testAccessKey, Secret: testSecret, Read: read, Write: write, Created: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	return s, dir
@@ -82,10 +83,10 @@ func TestSDKAuthReadOps(t *testing.T) {
 // signing for a different region than the server reports still verifies.
 func TestSDKAuthRegionIndependence(t *testing.T) {
 	s, _ := authedServer(t, nil, nil)
-	if err := s.st.setConfig("region", "us-east-1"); err != nil {
+	if err := s.st.SetConfig("region", "us-east-1"); err != nil {
 		t.Fatal(err)
 	}
-	s.region = s.st.region()
+	s.region = s.st.Region()
 
 	client := authedSDKClient(t, s, "eu-west-1", testSecret) // signs eu-west-1 scope
 	if _, err := client.GetObject(t.Context(), &s3.GetObjectInput{

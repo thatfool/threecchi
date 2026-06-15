@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bytes"
@@ -76,7 +76,7 @@ func (s *server) deleteBucket(w http.ResponseWriter, r *http.Request, bucket str
 	err := os.Remove(filepath.Join(s.data, bucket))
 	switch {
 	case err == nil:
-		s.st.invalidateBucket(bucket)
+		s.st.InvalidateBucket(bucket)
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, syscall.ENOTEMPTY):
 		s.error(w, r, http.StatusConflict, "BucketNotEmpty", "the bucket is not empty")

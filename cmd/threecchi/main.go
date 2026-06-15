@@ -8,6 +8,10 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"codeberg.org/snokatt/threecchi/internal/server"
+	"codeberg.org/snokatt/threecchi/internal/store"
+	"codeberg.org/snokatt/threecchi/internal/version"
 )
 
 func main() {
@@ -28,7 +32,7 @@ func main() {
 func runServer() {
 	listen := flag.String("listen", ":9000", "listen address")
 	data := flag.String("data", "/data", "directory to serve")
-	minPart := flag.Int64("min-part-size", defaultMinPartSize,
+	minPart := flag.Int64("min-part-size", server.DefaultMinPartSize,
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
 	anonymous := flag.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
 	fakeSSE := flag.Bool("fake-sse", false, "accept and echo x-amz-server-side-encryption WITHOUT encrypting")
@@ -36,7 +40,7 @@ func runServer() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println("threecchi " + versionString())
+		fmt.Println("threecchi " + version.String())
 		return
 	}
 
@@ -48,19 +52,20 @@ func runServer() {
 		log.Fatalf("%s is not a directory", *data)
 	}
 
-	st, err := openStore(*data)
+	st, err := store.Open(*data)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.reconcile(); err != nil {
+	if err := st.Reconcile(); err != nil {
 		log.Fatal(err)
 	}
 
-	handler := newServer(*data, st)
-	handler.minPartSize = *minPart
-	handler.anonymous = *anonymous
-	handler.fakeSSE = *fakeSSE
+	handler, region := server.New(*data, st, server.Options{
+		MinPartSize: *minPart,
+		Anonymous:   *anonymous,
+		FakeSSE:     *fakeSSE,
+	})
 
 	if *anonymous {
 		log.Print("threecchi: WARNING anonymous mode, all requests accepted unsigned")
@@ -68,10 +73,10 @@ func runServer() {
 	if *fakeSSE {
 		log.Print("threecchi: WARNING fake-sse mode, encryption headers are echoed but nothing is encrypted")
 	}
-	log.Printf("threecchi %s: serving %s on %s (region %s)", versionString(), *data, *listen, handler.region)
+	log.Printf("threecchi %s: serving %s on %s (region %s)", version.String(), *data, *listen, region)
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           fixETagCase(handler),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Fatal(srv.ListenAndServe())
