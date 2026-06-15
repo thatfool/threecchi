@@ -6,6 +6,10 @@
 test:
 	go test ./...
 
+coverage:
+	go test -coverpkg=./... -coverprofile=./.coverage.out ./...
+	go tool cover -func=./.coverage.out
+
 # Concurrency check: the suite under the race detector, with the concurrency
 # scenarios repeated to shake out probabilistic races and lock violations.
 race:
