@@ -73,18 +73,40 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 		return
 	}
 
-	if !s.checkCopySourceConditions(w, r, srcBucket, srcKey, srcFi.ModTime()) {
-		return
-	}
-
+	// header-only, no filesystem state, so it can run before the snapshot
 	if srcBucket == bucket && srcKey == key && r.Header.Get("X-Amz-Metadata-Directive") != "REPLACE" {
 		s.error(w, r, http.StatusBadRequest, "InvalidRequest",
 			"copying an object to itself requires x-amz-metadata-directive: REPLACE")
 		return
 	}
 
-	src, err := os.Open(srcPath)
-	if err != nil {
+	// Snapshot the source under writeMu so the copy-source conditional and the
+	// bytes we copy are the same version: every overwrite renames under this
+	// same lock, so none can slip between the check and the open. The open fd
+	// is a stable snapshot, so the read itself runs unlocked.
+	var src *os.File
+	var condWrote, vanished bool
+	s.writeMu.Lock()
+	fi, serr := os.Stat(srcPath)
+	switch {
+	case serr != nil || !fi.Mode().IsRegular():
+		vanished = true
+	case s.checkCopySourceConditions(w, r, srcBucket, srcKey, fi.ModTime()):
+		// bytes come from src (the fd); srcFi is the matching size/mtime that the
+		// COPY metadata lookup below keys on, re-read here under the lock
+		srcFi = fi
+		src, err = os.Open(srcPath)
+	default:
+		condWrote = true
+	}
+	s.writeMu.Unlock()
+	switch {
+	case condWrote:
+		return // checkCopySourceConditions already wrote the 412
+	case vanished:
+		s.error(w, r, http.StatusNotFound, "NoSuchKey", "the source key does not exist")
+		return
+	case err != nil:
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not read source object")
 		return
 	}
