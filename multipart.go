@@ -40,6 +40,12 @@ type completeMultipartUploadResult struct {
 	ETag     string   `xml:"ETag"`
 }
 
+type copyPartResult struct {
+	XMLName      xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CopyPartResult"`
+	LastModified string   `xml:"LastModified"`
+	ETag         string   `xml:"ETag"`
+}
+
 type listPartEntry struct {
 	PartNumber   int    `xml:"PartNumber"`
 	ETag         string `xml:"ETag"`
@@ -144,7 +150,7 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 		return
 	}
 	if r.Header.Get("X-Amz-Copy-Source") != "" {
-		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "UploadPartCopy is not implemented")
+		s.uploadPartCopy(w, r, bucket, key, uploadID, pn)
 		return
 	}
 	up, ok := s.st.uploadInfo(uploadID)
@@ -180,6 +186,128 @@ func (s *server) uploadPart(w http.ResponseWriter, r *http.Request, bucket, key,
 	s.st.putPart(uploadID, pn, etag, fi.Size())
 	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
+}
+
+// uploadPartCopy stores a part whose bytes come from an existing object
+// (optionally a byte range of it) rather than the request body: the multipart
+// counterpart of CopyObject, used by the aws cli for copies above its
+// multipart threshold. The part's ETag is the MD5 of the copied bytes, so it
+// completes exactly like a normally uploaded part.
+func (s *server) uploadPartCopy(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string, pn int) {
+	up, ok := s.st.uploadInfo(uploadID)
+	if !ok || up.bucket != bucket || up.key != key {
+		s.error(w, r, http.StatusNotFound, "NoSuchUpload", "the upload does not exist")
+		return
+	}
+
+	srcBucket, srcKey, ok := parseCopySource(r.Header.Get("X-Amz-Copy-Source"))
+	if !ok {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "invalid x-amz-copy-source")
+		return
+	}
+	if strings.Contains(srcKey, "?") {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented", "copy-source versionId is not implemented")
+		return
+	}
+	if !validBucketName(srcBucket) || !safeKey(strings.TrimSuffix(srcKey, "/")) {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "invalid x-amz-copy-source")
+		return
+	}
+	if fi, err := os.Stat(filepath.Join(s.data, srcBucket)); err != nil || !fi.IsDir() {
+		s.error(w, r, http.StatusNotFound, "NoSuchBucket", "the source bucket does not exist")
+		return
+	}
+	srcPath := filepath.Join(s.data, srcBucket, filepath.FromSlash(srcKey))
+
+	// Snapshot the source under writeMu so the copy-source conditional and the
+	// bytes we copy are the same version, exactly as copyObject does: the open
+	// fd is a stable snapshot, so the read itself runs unlocked.
+	var src *os.File
+	var condWrote, vanished bool
+	var err error
+	s.writeMu.Lock()
+	fi, serr := os.Stat(srcPath)
+	switch {
+	case serr != nil || !fi.Mode().IsRegular() || strings.HasSuffix(srcKey, "/"):
+		vanished = true
+	case s.checkCopySourceConditions(w, r, srcBucket, srcKey, fi.ModTime()):
+		src, err = os.Open(srcPath)
+	default:
+		condWrote = true
+	}
+	s.writeMu.Unlock()
+	switch {
+	case condWrote:
+		return // checkCopySourceConditions already wrote the 412
+	case vanished:
+		s.error(w, r, http.StatusNotFound, "NoSuchKey", "the source key does not exist")
+		return
+	case err != nil:
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not read source object")
+		return
+	}
+	defer src.Close()
+
+	srcFi, err := src.Stat()
+	if err != nil {
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not read source object")
+		return
+	}
+	var reader io.Reader = src
+	if rng := r.Header.Get("X-Amz-Copy-Source-Range"); rng != "" {
+		off, length, ok := parseCopySourceRange(rng, srcFi.Size())
+		if !ok {
+			s.error(w, r, http.StatusBadRequest, "InvalidArgument", "invalid x-amz-copy-source-range")
+			return
+		}
+		reader = io.NewSectionReader(src, off, length)
+	}
+
+	tmp, etag, ok := s.spoolTemp(w, r, reader, "InternalError")
+	if !ok {
+		return
+	}
+	if err := os.MkdirAll(s.uploadDir(uploadID), 0o755); err != nil {
+		os.Remove(tmp)
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store part")
+		return
+	}
+	partPath := filepath.Join(s.uploadDir(uploadID), strconv.Itoa(pn))
+	if err := os.Rename(tmp, partPath); err != nil {
+		os.Remove(tmp)
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store part")
+		return
+	}
+	fi2, err := os.Stat(partPath)
+	if err != nil {
+		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not store part")
+		return
+	}
+	s.st.putPart(uploadID, pn, etag, fi2.Size())
+	s.xml(w, copyPartResult{
+		LastModified: srcFi.ModTime().UTC().Format(s3TimeFormat),
+		ETag:         etag,
+	})
+}
+
+// parseCopySourceRange parses an UploadPartCopy "bytes=first-last" range (both
+// bounds required and inclusive, unlike a GET Range) into an offset and length
+// validated against the source size.
+func parseCopySourceRange(h string, size int64) (offset, length int64, ok bool) {
+	spec, found := strings.CutPrefix(h, "bytes=")
+	if !found {
+		return 0, 0, false
+	}
+	first, last, found := strings.Cut(spec, "-")
+	if !found {
+		return 0, 0, false
+	}
+	fo, err1 := strconv.ParseInt(first, 10, 64)
+	lo, err2 := strconv.ParseInt(last, 10, 64)
+	if err1 != nil || err2 != nil || fo < 0 || lo < fo || lo >= size {
+		return 0, 0, false
+	}
+	return fo, lo - fo + 1, true
 }
 
 func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request, bucket, key, uploadID string) {

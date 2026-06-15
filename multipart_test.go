@@ -102,6 +102,71 @@ func TestMultipartLifecycle(t *testing.T) {
 
 // TestMultipartCompleteConditional: If-None-Match on completion must be
 // honored, not silently ignored (conditional-write locking).
+// TestUploadPartCopy: parts whose bytes come from an existing object (here two
+// byte ranges of one source) reassemble into the destination, completing with
+// the same ETag scheme as body-uploaded parts.
+func TestUploadPartCopy(t *testing.T) {
+	s, dir := testServer(t)
+	const src = "0123456789abcdef" // 16-byte source
+	if err := os.WriteFile(filepath.Join(dir, "test-bucket", "src.bin"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	copyPart := func(id string, n int, rng string) copyPartResult {
+		t.Helper()
+		h := map[string]string{"X-Amz-Copy-Source": "/test-bucket/src.bin"}
+		if rng != "" {
+			h["X-Amz-Copy-Source-Range"] = rng
+		}
+		rec := doRequestH(t, s, "PUT", fmt.Sprintf("/test-bucket/dest.bin?partNumber=%d&uploadId=%s", n, id), h)
+		if rec.Code != 200 {
+			t.Fatalf("copy part %d = %d, body = %s", n, rec.Code, rec.Body)
+		}
+		var res copyPartResult
+		if err := xml.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	id := initiateUpload(t, s, "test-bucket", "dest.bin")
+	r1 := copyPart(id, 1, "bytes=0-7")
+	r2 := copyPart(id, 2, "bytes=8-15")
+	if r1.ETag != multipartPartETag(src[:8]) || r2.ETag != multipartPartETag(src[8:]) {
+		t.Errorf("copy-part ETags = %q, %q", r1.ETag, r2.ETag)
+	}
+
+	body := fmt.Sprintf(`<CompleteMultipartUpload>
+		<Part><PartNumber>1</PartNumber><ETag>%s</ETag></Part>
+		<Part><PartNumber>2</PartNumber><ETag>%s</ETag></Part>
+	</CompleteMultipartUpload>`, r1.ETag, r2.ETag)
+	if rec := mpDo(t, s, "POST", "/test-bucket/dest.bin?uploadId="+id, body); rec.Code != 200 {
+		t.Fatalf("complete = %d, body = %s", rec.Code, rec.Body)
+	}
+	if get := doRequest(t, s, "GET", "/test-bucket/dest.bin"); get.Body.String() != src {
+		t.Errorf("assembled body = %q, want %q", get.Body.String(), src)
+	}
+}
+
+func TestUploadPartCopyErrors(t *testing.T) {
+	s, _ := testServer(t)
+	id := initiateUpload(t, s, "test-bucket", "dest.bin")
+	cp := func(uploadID, source, rng string) *httptest.ResponseRecorder {
+		h := map[string]string{"X-Amz-Copy-Source": source}
+		if rng != "" {
+			h["X-Amz-Copy-Source-Range"] = rng
+		}
+		return doRequestH(t, s, "PUT", "/test-bucket/dest.bin?partNumber=1&uploadId="+uploadID, h)
+	}
+	checkError(t, cp(id, "/test-bucket/nope.bin", ""), 404, "NoSuchKey")
+	checkError(t, cp(id, "/no-bucket/x", ""), 404, "NoSuchBucket")
+	checkError(t, cp(id, "/test-bucket/hello.txt", "bytes=0-9999"), 400, "InvalidArgument") // past EOF
+	checkError(t, cp(id, "/test-bucket/hello.txt", "bytes=0-"), 400, "InvalidArgument")     // missing bound
+	checkError(t, cp("nope", "/test-bucket/hello.txt", ""), 404, "NoSuchUpload")
+}
+
+// TestMultipartCompleteConditional: If-None-Match on completion must be
+// honored, not silently ignored (conditional-write locking).
 func TestMultipartCompleteConditional(t *testing.T) {
 	s, _ := testServer(t)
 
