@@ -25,6 +25,7 @@ type objectMeta struct {
 	etag        string
 	contentType string
 	userMeta    string // JSON-encoded x-amz-meta-* map, phase 4d
+	sse         string // requested x-amz-server-side-encryption; only set in -fake-sse mode (we never encrypt)
 }
 
 // cacheSchema holds rows that reconcile can regenerate from the filesystem.
@@ -34,18 +35,20 @@ CREATE TABLE IF NOT EXISTS objects (
 	key          TEXT    NOT NULL,
 	size         INTEGER NOT NULL,
 	mtime        INTEGER NOT NULL,
-	etag         TEXT    NOT NULL DEFAULT '',
-	content_type TEXT    NOT NULL DEFAULT '',
-	user_meta    TEXT    NOT NULL DEFAULT '',
+	etag          TEXT    NOT NULL DEFAULT '',
+	content_type  TEXT    NOT NULL DEFAULT '',
+	user_meta     TEXT    NOT NULL DEFAULT '',
+	sse_algorithm TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (bucket, key)
 );
 CREATE TABLE IF NOT EXISTS uploads (
-	upload_id    TEXT    PRIMARY KEY,
-	bucket       TEXT    NOT NULL,
-	key          TEXT    NOT NULL,
-	initiated    INTEGER NOT NULL,
-	content_type TEXT    NOT NULL DEFAULT '',
-	user_meta    TEXT    NOT NULL DEFAULT ''
+	upload_id     TEXT    PRIMARY KEY,
+	bucket        TEXT    NOT NULL,
+	key           TEXT    NOT NULL,
+	initiated     INTEGER NOT NULL,
+	content_type  TEXT    NOT NULL DEFAULT '',
+	user_meta     TEXT    NOT NULL DEFAULT '',
+	sse_algorithm TEXT    NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS upload_parts (
 	upload_id   TEXT    NOT NULL,
@@ -95,6 +98,17 @@ func openStore(data string) (*store, error) {
 	if _, err := db.Exec(cacheSchema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// additive cache columns absent from older databases (CREATE TABLE IF NOT
+	// EXISTS will not add them); the cache is regenerable, so this is safe
+	for _, c := range []struct{ table, column string }{
+		{"objects", "sse_algorithm"},
+		{"uploads", "sse_algorithm"},
+	} {
+		if err := addColumnIfMissing(db, c.table, c.column, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	// Authoritative state: FULL so credentials and config survive a crash, the
 	// one thing the filesystem cannot rebuild. Writes here are rare (CLI only).
@@ -222,14 +236,41 @@ func (st *store) reconcile() error {
 	return nil
 }
 
+// addColumnIfMissing applies an additive schema change idempotently: it adds
+// the column only when the table lacks it, so older databases gain it while
+// fresh ones (which already have it from cacheSchema) are left untouched.
+func addColumnIfMissing(db *sql.DB, table, column, decl string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil // already present
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + decl)
+	return err
+}
+
 // lookup returns the metadata row only if it is fresh for the given file.
 func (st *store) lookup(bucket, key string, size, mtime int64) (objectMeta, bool) {
 	var m objectMeta
 	var rowSize, rowMtime int64
 	err := st.db.QueryRow(
-		`SELECT size, mtime, etag, content_type, user_meta FROM objects WHERE bucket=? AND key=?`,
+		`SELECT size, mtime, etag, content_type, user_meta, sse_algorithm FROM objects WHERE bucket=? AND key=?`,
 		bucket, key,
-	).Scan(&rowSize, &rowMtime, &m.etag, &m.contentType, &m.userMeta)
+	).Scan(&rowSize, &rowMtime, &m.etag, &m.contentType, &m.userMeta, &m.sse)
 	if err != nil || rowSize != size || rowMtime != mtime {
 		return objectMeta{}, false
 	}
@@ -238,12 +279,13 @@ func (st *store) lookup(bucket, key string, size, mtime int64) (objectMeta, bool
 
 func (st *store) upsert(bucket, key string, size, mtime int64, m objectMeta) {
 	_, err := st.db.Exec(`
-		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta, sse_algorithm)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (bucket, key) DO UPDATE SET
 			size=excluded.size, mtime=excluded.mtime, etag=excluded.etag,
-			content_type=excluded.content_type, user_meta=excluded.user_meta`,
-		bucket, key, size, mtime, m.etag, m.contentType, m.userMeta)
+			content_type=excluded.content_type, user_meta=excluded.user_meta,
+			sse_algorithm=excluded.sse_algorithm`,
+		bucket, key, size, mtime, m.etag, m.contentType, m.userMeta, m.sse)
 	if err != nil {
 		log.Printf("store: upsert %s/%s: %v", bucket, key, err)
 	}

@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-func (st *store) createUpload(id, bucket, key, contentType, userMeta string) error {
+func (st *store) createUpload(id, bucket, key, contentType, userMeta, sse string) error {
 	_, err := st.db.Exec(
-		`INSERT INTO uploads (upload_id, bucket, key, initiated, content_type, user_meta) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, bucket, key, time.Now().UnixNano(), contentType, userMeta)
+		`INSERT INTO uploads (upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, bucket, key, time.Now().UnixNano(), contentType, userMeta, sse)
 	return err
 }
 
@@ -18,9 +18,9 @@ func (st *store) uploadInfo(id string) (uploadRow, bool) {
 	var u uploadRow
 	var initiated int64
 	err := st.db.QueryRow(
-		`SELECT upload_id, bucket, key, initiated, content_type, user_meta FROM uploads WHERE upload_id=?`,
+		`SELECT upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm FROM uploads WHERE upload_id=?`,
 		id,
-	).Scan(&u.id, &u.bucket, &u.key, &initiated, &u.contentType, &u.userMeta)
+	).Scan(&u.id, &u.bucket, &u.key, &initiated, &u.contentType, &u.userMeta, &u.sse)
 	if err != nil {
 		return uploadRow{}, false
 	}

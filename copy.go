@@ -58,6 +58,10 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
 		return
 	}
+	sse, ok := s.checkSSE(w, r)
+	if !ok {
+		return
+	}
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
@@ -118,7 +122,7 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	}
 	defer os.Remove(tmp)
 
-	meta := objectMeta{etag: etag}
+	meta := objectMeta{etag: etag, sse: sse}
 	if directive == "REPLACE" {
 		meta.contentType = r.Header.Get("Content-Type")
 		meta.userMeta = reqUserMeta
@@ -134,6 +138,7 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	if fi, err := os.Stat(filepath.Join(s.data, bucket, filepath.FromSlash(key))); err == nil {
 		mod = fi.ModTime()
 	}
+	echoSSE(w, sse)
 	s.xml(w, copyObjectResult{LastModified: mod.UTC().Format(s3TimeFormat), ETag: etag})
 }
 

@@ -85,6 +85,7 @@ type uploadRow struct {
 	initiated   time.Time
 	contentType string
 	userMeta    string
+	sse         string
 }
 
 type partRow struct {
@@ -132,11 +133,16 @@ func (s *server) createMultipartUpload(w http.ResponseWriter, r *http.Request, b
 		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
 		return
 	}
+	sse, ok := s.checkSSE(w, r)
+	if !ok {
+		return
+	}
 	id := strings.ToLower(rand.Text())
-	if err := s.st.createUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta); err != nil {
+	if err := s.st.createUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta, sse); err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not initiate upload")
 		return
 	}
+	echoSSE(w, sse)
 	s.xml(w, initiateMultipartUploadResult{Bucket: bucket, Key: key, UploadID: id})
 }
 
@@ -390,7 +396,7 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 
 	sum := md5.Sum(digests)
 	finalETag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sum[:]), len(req.Parts))
-	meta := objectMeta{etag: finalETag, contentType: up.contentType, userMeta: up.userMeta}
+	meta := objectMeta{etag: finalETag, contentType: up.contentType, userMeta: up.userMeta, sse: up.sse}
 	// honor conditional writes on completion (e.g. If-None-Match:* locking)
 	if !s.commitObject(w, r, bucket, key, tmp.Name(), r.Header.Get("If-None-Match"), r.Header.Get("If-Match"), meta) {
 		return
@@ -398,6 +404,7 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 	s.st.deleteUpload(uploadID)
 	os.RemoveAll(s.uploadDir(uploadID))
 
+	echoSSE(w, up.sse)
 	s.xml(w, completeMultipartUploadResult{
 		Location: "/" + bucket + "/" + key,
 		Bucket:   bucket,

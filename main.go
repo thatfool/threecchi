@@ -31,6 +31,7 @@ func runServer() {
 	minPart := flag.Int64("min-part-size", defaultMinPartSize,
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
 	anonymous := flag.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
+	fakeSSE := flag.Bool("fake-sse", false, "accept and echo x-amz-server-side-encryption WITHOUT encrypting")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -59,9 +60,13 @@ func runServer() {
 	handler := newServer(*data, st)
 	handler.minPartSize = *minPart
 	handler.anonymous = *anonymous
+	handler.fakeSSE = *fakeSSE
 
 	if *anonymous {
 		log.Print("threecchi: WARNING anonymous mode, all requests accepted unsigned")
+	}
+	if *fakeSSE {
+		log.Print("threecchi: WARNING fake-sse mode, encryption headers are echoed but nothing is encrypted")
 	}
 	log.Printf("threecchi %s: serving %s on %s (region %s)", versionString(), *data, *listen, handler.region)
 	srv := &http.Server{

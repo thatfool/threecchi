@@ -1,11 +1,41 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+// TestStoreAddsMissingSSEColumn: opening a cache db whose objects table
+// predates sse_algorithm migrates the column in instead of failing.
+func TestStoreAddsMissingSSEColumn(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "threecchi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE objects (
+		bucket TEXT NOT NULL, key TEXT NOT NULL,
+		size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+		etag TEXT NOT NULL DEFAULT '', content_type TEXT NOT NULL DEFAULT '',
+		user_meta TEXT NOT NULL DEFAULT '', PRIMARY KEY (bucket, key))`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatalf("openStore on pre-sse db: %v", err)
+	}
+	defer st.Close()
+
+	st.upsert("b", "k", 1, 2, objectMeta{etag: `"x"`, sse: "AES256"})
+	if m, ok := st.lookup("b", "k", 1, 2); !ok || m.sse != "AES256" {
+		t.Fatalf("lookup after migration = %+v, %v", m, ok)
+	}
+}
 
 func upsertFi(st *store, bucket, key string, fi os.FileInfo, m objectMeta) {
 	st.upsert(bucket, key, fi.Size(), fi.ModTime().UnixNano(), m)

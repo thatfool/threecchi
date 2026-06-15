@@ -34,6 +34,8 @@ General operation:
 
 Feature flags:
     -min-part-size BYTES  minimum non-final multipart part size (default 5 MiB)
+    -fake-sse             accept and echo x-amz-server-side-encryption without
+                          encrypting (instead of refusing requests to encrypt)
 
 
 Configuration

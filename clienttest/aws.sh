@@ -157,6 +157,16 @@ aws_copy() {
 	assert_eq "$out" "text/plain" "metadata-directive REPLACE rewrites content-type"
 }
 
+# --- server-side encryption: honestly refused, never faked ---
+aws_encryption() {
+	log "encryption"
+	# threecchi does not encrypt at rest. Rather than silently store plaintext
+	# for an object a client asked to encrypt, the server refuses the request
+	err="$(aws_run s3api put-object --bucket testbucket --key enc.bin \
+		--server-side-encryption AES256 2>&1 || true)"
+	assert_contains "$err" "NotImplemented" "server-side encryption is refused, not faked"
+}
+
 # --- multipart: real big-file upload, plus an explicit abort ---
 aws_multipart() {
 	log "multipart"
@@ -325,6 +335,7 @@ aws_suite() {
 	aws_objects
 	aws_listing
 	aws_copy
+	aws_encryption
 	aws_multipart
 	aws_batch_delete
 	aws_errors

@@ -23,6 +23,10 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		return
 	}
 
+	sse, ok := s.checkSSE(w, r)
+	if !ok {
+		return
+	}
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
 	body, ok := s.payloadReader(w, r)
@@ -46,10 +50,11 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 	defer os.Remove(tmp) // no-op after successful rename
 
-	meta := objectMeta{etag: etag, contentType: r.Header.Get("Content-Type"), userMeta: userMeta}
+	meta := objectMeta{etag: etag, contentType: r.Header.Get("Content-Type"), userMeta: userMeta, sse: sse}
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return
 	}
+	echoSSE(w, sse)
 	w.Header().Set("ETag", etag)
 	w.WriteHeader(http.StatusOK)
 }

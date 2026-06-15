@@ -31,6 +31,10 @@ type server struct {
 	// anonymous disables SigV4 auth and scope enforcement; a development
 	// flag that accepts every request unsigned.
 	anonymous bool
+	// fakeSSE accepts and echoes x-amz-server-side-encryption without ever
+	// encrypting (a test-fidelity flag). When false, SSE requests are refused
+	// rather than silently stored as plaintext.
+	fakeSSE bool
 	// writeMu serializes write commits so conditional checks and
 	// renames/removes happen atomically.
 	writeMu sync.Mutex
@@ -228,6 +232,7 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	if meta.etag != "" {
 		w.Header().Set("ETag", meta.etag)
 	}
+	echoSSE(w, meta.sse)
 	applyResponseOverrides(w, r)
 	// ServeContent provides Range, If-(Un)Modified-Since, 304/412/416,
 	// and with the ETag set also If-Match/If-None-Match/If-Range reads
@@ -370,6 +375,36 @@ func (s *server) error(w http.ResponseWriter, r *http.Request, status int, code,
 
 func (s *server) notImplemented(w http.ResponseWriter, r *http.Request) {
 	s.error(w, r, http.StatusNotImplemented, "NotImplemented", "threecchi does not implement this operation yet")
+}
+
+// checkSSE enforces the server-side-encryption policy on a write. The
+// x-amz-server-side-encryption header (SSE-S3, SSE-KMS) is honored; SSE-C
+// customer-key headers are not recognised and pass through like any other.
+// Without -fake-sse any SSE request is refused, so threecchi never silently
+// stores as plaintext something a client asked to have encrypted. With it, the
+// requested algorithm is returned to be recorded and echoed back — nothing is
+// actually encrypted. ok is false when the request was rejected (response
+// already written).
+func (s *server) checkSSE(w http.ResponseWriter, r *http.Request) (algo string, ok bool) {
+	algo = r.Header.Get("X-Amz-Server-Side-Encryption")
+	if algo == "" {
+		return "", true
+	}
+	if !s.fakeSSE {
+		s.error(w, r, http.StatusNotImplemented, "NotImplemented",
+			"server-side encryption is not supported; start threecchi with -fake-sse to accept it without encrypting")
+		return "", false
+	}
+	return algo, true
+}
+
+// echoSSE reports a recorded SSE algorithm back to the client (header only;
+// nothing is encrypted). The value is empty outside -fake-sse mode, so this is
+// a no-op there.
+func echoSSE(w http.ResponseWriter, algo string) {
+	if algo != "" {
+		w.Header().Set("X-Amz-Server-Side-Encryption", algo)
+	}
 }
 
 // fixETagCase wraps a handler so the ETag response header keeps S3's exact
