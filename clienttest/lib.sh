@@ -69,6 +69,14 @@ xfail_contains() { # haystack needle msg
 	esac
 }
 
+xfail_eq() { # actual expected msg
+	case "$1" in
+		"$2") XPASS=$((XPASS + 1)); printf '\033[33mXPASS %s (now passes — retire the xfail?)\033[0m\n' "$3" >&2 ;;
+		*) XFAIL=$((XFAIL + 1)); printf '\033[33mXFAIL %s (known divergence)\033[0m\n' "$3" >&2 ;;
+	esac
+}
+
+
 # summary prints the tally and returns nonzero only on unexpected (hard)
 # failures; known divergences never fail the run.
 summary() {

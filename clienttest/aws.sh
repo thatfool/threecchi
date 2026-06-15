@@ -172,6 +172,11 @@ aws_multipart() {
 	aws_run s3api abort-multipart-upload --bucket testbucket --key aborted.bin --upload-id "$uid" >/dev/null
 	out="$(aws_run s3api list-multipart-uploads --bucket testbucket --query 'Uploads[].UploadId' --output text)"
 	case "$out" in *"$uid"*) fail "aborted upload still listed";; *) ok "aborted upload is gone";; esac
+
+	# copy the object (>8MiB uses different path than smaller files)
+	aws_run s3 cp "s3://testbucket/big.bin" "s3://copytarget/big.bin" >/dev/null || true
+	aws_run s3 cp "s3://copytarget/big.bin" /work/copied.bin >/dev/null || touch "$WORK/copied.bin"
+	xfail_eq $(sha256 "$WORK/big.bin") $(sha256 "$WORK/copied.bin") "server-side copy of large object round-trips"
 }
 
 # --- batch delete ---

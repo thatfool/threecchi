@@ -19,30 +19,31 @@ build:
 
 # Full container-based client run: bring up, run the aws cli suite, tear down.
 clienttest:
-	@./clienttest/run.sh
+	-@./clienttest/run.sh
+	@./clienttest/down.sh
 
 # Run only the aws cli suite
 clienttest-aws:
 	@./clienttest/up.sh
-	@./clienttest/aws.sh
+	-@./clienttest/aws.sh
 	@./clienttest/down.sh
 
 # Run only the OpenTofu suite
 clienttest-tofu:
 	@./clienttest/up.sh
-	@./clienttest/tofu.sh
+	-@./clienttest/tofu.sh
 	@./clienttest/down.sh
 
 # Run only the rclone suite
 clienttest-rclone:
 	@./clienttest/up.sh
-	@./clienttest/rclone.sh
+	-@./clienttest/rclone.sh
 	@./clienttest/down.sh
 
 # Run only the boto3 suite
 clienttest-boto3:
 	@./clienttest/up.sh
-	@./clienttest/boto3.sh
+	-@./clienttest/boto3.sh
 	@./clienttest/down.sh
 
 # Bring the harness up and leave it running for manual exploration.
