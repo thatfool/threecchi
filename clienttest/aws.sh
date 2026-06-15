@@ -249,6 +249,51 @@ aws_authz() {
 	fi
 }
 
+# --- concurrent multipart uploads ---
+aws_concurrent() {
+	local count="$1" i
+	log "concurrency: $count simultaneous multipart uploads"
+
+	# distinct keys: every concurrent upload must land byte-for-byte intact
+	for i in $(seq 1 "$count"); do head -c 20971520 /dev/urandom >"$WORK/cc-$i.bin"; done
+	for i in $(seq 1 "$count"); do
+		( aws_run s3 cp "/work/cc-$i.bin" "s3://testbucket/cc-$i.bin" >/dev/null 2>&1
+		  echo $? >"$WORK/cc-$i.rc" ) &
+	done
+	wait
+	local bad=0
+	for i in $(seq 1 "$count"); do
+		[ "$(cat "$WORK/cc-$i.rc")" = 0 ] || { bad=$((bad + 1)); continue; }
+		aws_run s3 cp "s3://testbucket/cc-$i.bin" "/work/cc-$i.out" >/dev/null 2>&1
+		[ "$(sha256 "$WORK/cc-$i.bin")" = "$(sha256 "$WORK/cc-$i.out")" ] || bad=$((bad + 1))
+	done
+	assert_eq "$bad" "0" "$count concurrent uploads to distinct keys all land intact"
+
+	# same key: concurrent uploads race; the final object must be exactly one
+	# complete upload (atomic rename), never a mix of parts from different ones
+	local -a sums
+	for i in $(seq 1 "$count"); do
+		head -c 20971520 /dev/urandom >"$WORK/same-$i.bin"
+		sums[i]="$(sha256 "$WORK/same-$i.bin")"
+	done
+	for i in $(seq 1 "$count"); do
+		( aws_run s3 cp "/work/same-$i.bin" "s3://testbucket/samekey.bin" >/dev/null 2>&1
+		  echo $? >"$WORK/same-$i.rc" ) &
+	done
+	wait
+	local succeeded=0
+	for i in $(seq 1 "$count"); do [ "$(cat "$WORK/same-$i.rc")" = 0 ] && succeeded=$((succeeded + 1)); done
+	aws_run s3 cp "s3://testbucket/samekey.bin" "/work/same.out" >/dev/null 2>&1
+	local final matched=no
+	final="$(sha256 "$WORK/same.out")"
+	for i in $(seq 1 "$count"); do [ "$final" = "${sums[i]}" ] && matched=yes; done
+	if [ "$succeeded" = "$count" ] && [ "$matched" = yes ]; then
+		ok "$count concurrent uploads to one key lands one upload intact"
+	else
+		fail "same-key concurrency: succeeded=$succeeded/$count, final-matches-an-input=$matched"
+	fi
+}
+
 # --- teardown: a non-empty bucket cannot be removed, then rb --force ---
 aws_teardown() {
 	log "bucket teardown"
@@ -274,6 +319,7 @@ aws_suite() {
 	aws_errors
 	aws_authn
 	aws_authz
+	aws_concurrent 10
 	aws_teardown
 }
 

@@ -117,6 +117,16 @@ make_bucket() {
 	podman run $(platform_flag "$ALPINE_IMG") --pull=never --rm -v "$VOL":/data "$ALPINE_IMG" mkdir -p "/data/$1"
 }
 
+# sha256 prints the hex SHA-256 of a file, for byte-for-byte round-trip checks.
+# Host-side: shasum exists on macOS and most Linux; sha256sum is the fallback.
+sha256() {
+	if command -v shasum >/dev/null; then
+		shasum -a 256 "$1" | cut -d' ' -f1
+	else
+		sha256sum "$1" | cut -d' ' -f1
+	fi
+}
+
 # curl_code / curl_body issue a raw HTTP GET from a container on the test
 # network — used to follow presigned URLs and probe status codes directly.
 curl_code() { podman run --rm --network "$NET" "$CURL_IMG" -s -o /dev/null -w '%{http_code}' "$1"; }
