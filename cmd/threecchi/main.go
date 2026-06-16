@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"codeberg.org/snokatt/threecchi/internal/server"
@@ -15,15 +14,6 @@ import (
 	"codeberg.org/snokatt/threecchi/internal/tlscert"
 	"codeberg.org/snokatt/threecchi/internal/version"
 )
-
-// stringSlice is a repeatable string flag.
-type stringSlice []string
-
-func (s *stringSlice) String() string { return strings.Join(*s, ",") }
-func (s *stringSlice) Set(v string) error {
-	*s = append(*s, v)
-	return nil
-}
 
 func main() {
 	// management subcommands run instead of the server
@@ -60,7 +50,7 @@ func runServer() {
 	tlsCert := fs.String("tls-cert", "", "PEM certificate to serve as-is (with -tls-key); disables self-signed generation")
 	tlsKey := fs.String("tls-key", "", "PEM private key for -tls-cert")
 	tlsValidity := fs.Duration("tls-validity", tlscert.DefaultValidity, "generated leaf certificate lifetime")
-	var tlsHosts stringSlice
+	var tlsHosts stringList
 	fs.Var(&tlsHosts, "tls-host", "additional SAN (DNS name or IP) for the generated certificate; repeatable")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Parse(args)
