@@ -15,8 +15,9 @@ coverage:
 race:
 	go test -race -count=5 ./...
 
-vet:
+statictest:
 	go vet ./...
+	staticcheck ./...
 
 build:
 	go build -o threecchi ./cmd/threecchi

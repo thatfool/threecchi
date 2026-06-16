@@ -1,8 +1,49 @@
 threecchi
 =========
 
-A minimal S3-compatible storage server for testing and very small
-deployments. Mount a directory into the container and it is served via S3.
+<p style="text-align:center; font-style: oblique;">
+"Three files in a directory,<br/>masquerading as S3."
+</p>
+
+Threecchi is a minimal S3-compatible storage server for testing, home lab
+settings, and very small deployments.
+
+A single ~15 MB executable (or container image) that you can drop right
+into your test suite, serving files over S3 that you already have on disk.
+
+It can also be used an S3 compatible backend when the primary driver for
+using an S3 compatible backend is the protocol, but not necessarily the
+guarantees made by cloud based storage solutions.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](https://opensource.org/licenses/MIT)
+![Platforms: macOS | Linux](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-green)
+
+Features
+--------
+
+Threecchi aims to cover a reasonably complete range of S3 features insofar
+as they can be implemented without significant external infrastructure,
+while being relatively easy to use:
+
+- **Instant S3.** Point threecchi at an existing location, and it will
+  serve it within the limitations of the S3 protocol. Top level directories
+  turn into buckets, content turns into objects. Threecchi maintains state
+  and metadata in an sqlite3 database within the location, so everything
+  stays in one place.
+
+- **Regular expression based access control.** The access granted by an
+  API key is defined by a regular expression matching buckets or objects
+  within buckets. For testing and development purposes, authentication can
+  also be disabled entirely (anonymous mode).
+
+- **Broad S3 surface,** including multipart, copy, batch delete, presigned URLs,
+  path style and virtual host based addressing, and checksums.
+
+- **Conditional requests,** including atomic write semantics usable for
+  locking. The client test suite demonstrates this with OpenTofu's S3 backend.
+
+- **Tested against real clients.** Test suites exercise common clients including
+  the AWS CLI, boto3, and rclone.
 
 
 Build and run
@@ -15,7 +56,7 @@ In a container:
 
 Or on the host:
 
-    go build ./cmd/threecchi
+    make build
     ./threecchi -data /path/to/data
 
 Verify:
@@ -27,15 +68,26 @@ Flags
 -----
 
 General operation:
-    -listen :9000         listen address
-    -data /data           directory to serve
-    -anonymous            disable auth, accept every request unsigned
-    -version              print version and exit
+
+- `-listen HOST:PORT`
+    The IP address and port to listen on (default :9000).
+
+- `-data /PATH/TO/DATA`
+    The directory to serve (default /data).
+
+- `-version`
+    Print the version and exit.
 
 Feature flags:
-    -min-part-size BYTES  minimum non-final multipart part size (default 5 MiB)
-    -fake-sse             accept and echo x-amz-server-side-encryption without
-                          encrypting (instead of refusing requests to encrypt)
+
+- `-min-part-size BYTES`
+    The minimum non-final multipart part size (default 5 MiB).
+
+- `-anonymous`
+    Disable authentication and accept every request.
+
+- `-fake-sse`
+    Accept and echo x-amz-server-side-encryption without encrypting (instead of refusing requests to encrypt at rest).
 
 
 Configuration
@@ -47,7 +99,11 @@ reset. The management subcommands take the same -data directory as the server.
 
 Recognized config values:
 
-    region      region name reported by certain API calls (default: us-east-1)
+- `region`
+    The region name reported by certain API calls (default: us-east-1).
+
+- `hostname`
+    The host name (for virtual host style addressing).
 
 Reading/writing Config values:
 
@@ -74,6 +130,19 @@ For listing all buckets, a read scope must match the empty string.
 Development
 -----------
 
-    go test ./...
-    go vet ./...
-    staticcheck ./...
+Integration tests:
+
+    make test
+
+Integration tests with coverage:
+
+    make coverage
+
+Client tests:
+
+    make clienttest      # run all client tests
+    make clienttest-aws  # run a specific client test 
+
+Static tests (go vet, staticcheck):
+
+    make statictest
