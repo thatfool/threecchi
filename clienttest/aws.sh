@@ -233,13 +233,15 @@ aws_authn() {
 	err="$(aws_run --no-sign-request s3 cp /work/hello.txt "s3://testbucket/anon.txt" 2>&1 || true)"
 	assert_contains "$err" "AccessDenied" "unsigned write is rejected"
 
-	# INTENTIONAL DIVERGENCE: we verify with the client's scope region and never
-	# enforce ours, so any-region clients work. Real S3 rejects a region
-	# mismatch with AuthorizationHeaderMalformed (400); threecchi accepts.
+	# INTENTIONAL DIVERGENCE: this server has no region configured, so we verify
+	# with the client's scope region and accept any. Real S3 rejects a region
+	# mismatch with AuthorizationHeaderMalformed (400). Enforcement kicks in only
+	# once an operator sets a region (covered by the Go tests); until then we
+	# stay region-agnostic on purpose.
 	if AWS_REGION=eu-central-1 aws_run s3 ls "s3://testbucket/" >/dev/null 2>&1; then
-		diverge "eu-central-1 client accepted against us-east-1 server (real S3 rejects: AuthorizationHeaderMalformed)"
+		diverge "eu-central-1 client accepted against region-agnostic server (real S3 rejects: AuthorizationHeaderMalformed)"
 	else
-		fail "cross-region client rejected (region enforcement crept in?)"
+		fail "cross-region client rejected (region enforcement crept in without config?)"
 	fi
 
 	# presigned GET: valid serves, expired refused, tampered refused (so the

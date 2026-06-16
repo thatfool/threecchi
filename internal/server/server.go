@@ -28,6 +28,10 @@ type server struct {
 	// region is what we report (HeadBucket, GetBucketLocation), loaded
 	// from stored config; SigV4 uses the client's scope region instead.
 	region string
+	// enforcedRegion, when non-empty, makes SigV4 reject a client whose
+	// credential-scope region differs (as real S3 does). Empty means the
+	// operator never configured a region, so any region is accepted.
+	enforcedRegion string
 	// hostname enables virtual hosted style routing when set: a request
 	// whose Host is <bucket>.<hostname> takes its bucket from the subdomain.
 	// Empty means path style only.
@@ -48,7 +52,8 @@ type server struct {
 const DefaultMinPartSize = 5 << 20
 
 func newServer(data string, st *store.Store) *server {
-	return &server{data: data, st: st, minPartSize: DefaultMinPartSize, region: st.Region(), hostname: st.Hostname()}
+	enforced, _ := st.EnforcedRegion()
+	return &server{data: data, st: st, minPartSize: DefaultMinPartSize, region: st.Region(), enforcedRegion: enforced, hostname: st.Hostname()}
 }
 
 // Options configure a server built by New.

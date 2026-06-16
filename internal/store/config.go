@@ -125,6 +125,17 @@ func (st *Store) Region() string {
 	return DefaultRegion
 }
 
+// EnforcedRegion returns the explicitly configured region and true, or
+// ("", false) when none is set. SigV4 rejects a mismatched client region
+// only when this is set; an unset server accepts any region (real S3 always
+// enforces, but we leave it open until the operator opts in).
+func (st *Store) EnforcedRegion() (string, bool) {
+	if v, ok := st.GetConfig("region"); ok && v != "" {
+		return v, true
+	}
+	return "", false
+}
+
 // Hostname returns the stored base hostname for virtual hosted style URLs,
 // or "" when unset (path style only).
 func (st *Store) Hostname() string {

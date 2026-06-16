@@ -79,20 +79,40 @@ func TestSDKAuthReadOps(t *testing.T) {
 	}
 }
 
-// TestSDKAuthRegionIndependence is the plan's key requirement: a client
-// signing for a different region than the server reports still verifies.
-func TestSDKAuthRegionIndependence(t *testing.T) {
+// TestSDKAuthRegionUnset: with no region configured, a client signing for any
+// region still verifies. We stay region-agnostic until the operator opts in.
+func TestSDKAuthRegionUnset(t *testing.T) {
+	s, _ := authedServer(t, nil, nil)
+	client := authedSDKClient(t, s, "eu-west-1", testSecret) // signs eu-west-1 scope
+	if _, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"), Key: aws.String("hello.txt"),
+	}); err != nil {
+		t.Errorf("cross-region signed GetObject should verify when region unset: %v", err)
+	}
+}
+
+// TestSDKAuthRegionEnforced: once a region is configured, a mismatched
+// credential-scope region is rejected as real S3 does, while the matching
+// region still verifies.
+func TestSDKAuthRegionEnforced(t *testing.T) {
 	s, _ := authedServer(t, nil, nil)
 	if err := s.st.SetConfig("region", "us-east-1"); err != nil {
 		t.Fatal(err)
 	}
 	s.region = s.st.Region()
+	s.enforcedRegion, _ = s.st.EnforcedRegion()
 
-	client := authedSDKClient(t, s, "eu-west-1", testSecret) // signs eu-west-1 scope
-	if _, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+	mismatch := authedSDKClient(t, s, "eu-west-1", testSecret)
+	_, err := mismatch.GetObject(t.Context(), &s3.GetObjectInput{
+		Bucket: aws.String("test-bucket"), Key: aws.String("hello.txt"),
+	})
+	assertAPICode(t, err, "AuthorizationHeaderMalformed")
+
+	match := authedSDKClient(t, s, "us-east-1", testSecret)
+	if _, err := match.GetObject(t.Context(), &s3.GetObjectInput{
 		Bucket: aws.String("test-bucket"), Key: aws.String("hello.txt"),
 	}); err != nil {
-		t.Errorf("cross-region signed GetObject should verify: %v", err)
+		t.Errorf("matching-region GetObject should verify: %v", err)
 	}
 }
 

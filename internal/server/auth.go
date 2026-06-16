@@ -20,6 +20,12 @@ import (
 // header form). Here we verify the header signature over the declared
 // payload hash and enforce key scope.
 
+// regionMismatchMsg mirrors S3's wording when a request's credential-scope
+// region differs from the bucket's region.
+func regionMismatchMsg(got, want string) string {
+	return "the region '" + got + "' is wrong; expecting '" + want + "'"
+}
+
 // authenticate verifies the request and enforces the key's scope, writing
 // the appropriate S3 error and returning false on any failure. Anonymous
 // mode bypasses both. It returns the request, possibly carrying a chunk
@@ -77,6 +83,9 @@ func (s *server) verifySigV4(r *http.Request) (store.APIKey, *awschunked.ChunkVe
 	if err != nil {
 		return store.APIKey{}, nil, "AuthorizationHeaderMalformed", err.Error()
 	}
+	if s.enforcedRegion != "" && cred.Region != s.enforcedRegion {
+		return store.APIKey{}, nil, "AuthorizationHeaderMalformed", regionMismatchMsg(cred.Region, s.enforcedRegion)
+	}
 	key, ok := s.st.GetAPIKey(cred.AccessKeyID)
 	if !ok {
 		return store.APIKey{}, nil, "InvalidAccessKeyId", "the access key id does not exist in our records"
@@ -126,6 +135,9 @@ func (s *server) verifyPresigned(r *http.Request) (store.APIKey, string, string)
 		return store.APIKey{}, "AuthorizationQueryParametersError", "malformed credential scope"
 	}
 	cred := sigv4.Credential{AccessKeyID: cs[0], Date: cs[1], Region: cs[2], Service: cs[3]}
+	if s.enforcedRegion != "" && cred.Region != s.enforcedRegion {
+		return store.APIKey{}, "AuthorizationQueryParametersError", regionMismatchMsg(cred.Region, s.enforcedRegion)
+	}
 
 	expires, err := strconv.Atoi(q.Get("X-Amz-Expires"))
 	if err != nil || expires <= 0 || expires > 604800 {

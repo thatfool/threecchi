@@ -120,6 +120,9 @@ Recognized config values:
 
 - `region`
     The region name reported by certain API calls (default: us-east-1).
+    When set, it is also enforced: a request whose SigV4 credential scope
+    names a different region is rejected with AuthorizationHeaderMalformed,
+    matching real S3. While unset, any client region is accepted.
 
 - `hostname`
     The host name (for virtual host style addressing).
