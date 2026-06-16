@@ -81,6 +81,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Server", version.ServerHeader)
 	w.Header().Set("X-Amz-Request-Id", rand.Text())
 
+	// CORS runs before auth: a browser preflight is unauthenticated, and
+	// the headers must be present on error responses too.
+	if s.applyCORS(w, r) {
+		return
+	}
+
 	r, ok := s.authenticate(w, r)
 	if !ok {
 		return
@@ -112,6 +118,40 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.object(w, r, bucket, key)
 	}
+}
+
+// corsExposeHeaders lists the response headers a browser script may read.
+// ETag is the critical one: multipart and conditional clients depend on it,
+// and browsers hide unlisted headers from script.
+const corsExposeHeaders = "ETag, Content-Length, Content-Type, " +
+	"x-amz-request-id, x-amz-id-2, x-amz-version-id, x-amz-delete-marker"
+
+// applyCORS adds permissive CORS headers when the request carries an Origin,
+// reflecting the origin so any browser client is allowed. It answers a
+// preflight (OPTIONS) itself, returning true to stop further handling; other
+// methods fall through with the headers set. Requests without an Origin (every
+// non-browser client) are untouched.
+func (s *server) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Add("Vary", "Origin")
+	h.Set("Access-Control-Expose-Headers", corsExposeHeaders)
+	if r.Method == http.MethodOptions {
+		h.Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE")
+		if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
+			h.Set("Access-Control-Allow-Headers", reqHeaders)
+		} else {
+			h.Set("Access-Control-Allow-Headers", "*")
+		}
+		h.Set("Access-Control-Max-Age", "3000")
+		w.WriteHeader(http.StatusOK)
+		return true
+	}
+	return false
 }
 
 // resolveBucket splits a request into bucket and key. With a hostname

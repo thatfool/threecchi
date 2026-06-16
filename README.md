@@ -89,6 +89,25 @@ Feature flags:
 - `-fake-sse`
     Accept and echo x-amz-server-side-encryption without encrypting (instead of refusing requests to encrypt at rest).
 
+TLS:
+
+- `-tls`
+    Serve HTTPS. With no -tls-cert, generates a self-signed CA and a short-lived leaf under .threecchi/tls and rotates the leaf as it ages.
+
+- `-tls-cert FILE` / `-tls-key FILE`
+    Serve this PEM certificate and key as-is, instead of generating one.
+
+- `-tls-host NAME`
+    An extra SAN (DNS name or IP literal) for the generated certificate. Repeatable.
+
+- `-tls-validity DUR`
+    The generated leaf lifetime (default 1080h, ~45 days).
+
+The generated certificate covers localhost, the configured hostname (and its
+`*.hostname` wildcard), and the host's interface IPs. The leaf renews itself
+before it expires; point clients at the printed CA path to trust it. For real
+public certificates, terminate TLS at a proxy (e.g. Caddy) instead.
+
 
 Configuration
 -------------

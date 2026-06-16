@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"codeberg.org/snokatt/threecchi/internal/version"
 )
 
 // withArgs swaps os.Args and a fresh flag set for one call, since runServer
@@ -19,7 +21,7 @@ func withArgs(args ...string) func() {
 func TestRunServerVersion(t *testing.T) {
 	defer withArgs("-version")()
 	out := capture(t, runServer)
-	if !strings.Contains(out, "threecchi 0.3.0") {
+	if !strings.Contains(out, "threecchi "+version.Version) {
 		t.Errorf("runServer -version = %q", out)
 	}
 }
@@ -48,7 +50,7 @@ func TestMainDispatch(t *testing.T) {
 	}
 
 	out = capture(t, func() { defer withArgs("-version")(); main() })
-	if !strings.Contains(out, "threecchi 0.3.0") {
+	if !strings.Contains(out, "threecchi "+version.Version) {
 		t.Errorf("main -version = %q", out)
 	}
 }

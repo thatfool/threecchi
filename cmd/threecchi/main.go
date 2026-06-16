@@ -7,12 +7,23 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"codeberg.org/snokatt/threecchi/internal/server"
 	"codeberg.org/snokatt/threecchi/internal/store"
+	"codeberg.org/snokatt/threecchi/internal/tlscert"
 	"codeberg.org/snokatt/threecchi/internal/version"
 )
+
+// stringSlice is a repeatable string flag.
+type stringSlice []string
+
+func (s *stringSlice) String() string { return strings.Join(*s, ",") }
+func (s *stringSlice) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
 
 func main() {
 	// management subcommands run instead of the server
@@ -45,6 +56,12 @@ func runServer() {
 		"minimum non-final multipart part size in bytes (0 disables, like real S3 enforces 5 MiB)")
 	anonymous := fs.Bool("anonymous", false, "disable SigV4 auth and accept every request unsigned (development only)")
 	fakeSSE := fs.Bool("fake-sse", false, "accept and echo x-amz-server-side-encryption WITHOUT encrypting")
+	tlsOn := fs.Bool("tls", false, "serve HTTPS; generates a self-signed CA and leaf under .threecchi/tls unless -tls-cert/-tls-key are given")
+	tlsCert := fs.String("tls-cert", "", "PEM certificate to serve as-is (with -tls-key); disables self-signed generation")
+	tlsKey := fs.String("tls-key", "", "PEM private key for -tls-cert")
+	tlsValidity := fs.Duration("tls-validity", tlscert.DefaultValidity, "generated leaf certificate lifetime")
+	var tlsHosts stringSlice
+	fs.Var(&tlsHosts, "tls-host", "additional SAN (DNS name or IP) for the generated certificate; repeatable")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	fs.Parse(args)
 
@@ -82,15 +99,44 @@ func runServer() {
 	if *fakeSSE {
 		log.Print("threecchi: WARNING fake-sse mode, encryption headers are echoed but nothing is encrypted")
 	}
-	log.Printf("threecchi %s: serving %s on %s (region %s)", version.String(), *data, *listen, region)
+	scheme := "http"
+	if *tlsOn || *tlsCert != "" {
+		scheme = "https"
+	}
+	log.Printf("threecchi %s: serving %s on %s (%s, region %s)", version.String(), *data, *listen, scheme, region)
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	var tlsMgr *tlscert.Manager
+	if scheme == "https" {
+		mgr, err := tlscert.New(tlscert.Options{
+			Data:       *data,
+			CertFile:   *tlsCert,
+			KeyFile:    *tlsKey,
+			Hostname:   st.Hostname,
+			ExtraHosts: tlsHosts,
+			Validity:   *tlsValidity,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv.TLSConfig = mgr.TLSConfig()
+		tlsMgr = mgr
+		if p := mgr.CACertPath(); p != "" {
+			log.Printf("threecchi: TLS CA: %s", p)
+		}
+	}
+
 	if debugTest {
 		fmt.Println("threecchi: exiting, as requested")
 		return
+	}
+	if tlsMgr != nil {
+		tlsMgr.Start()
+		log.Fatal(srv.ListenAndServeTLS("", ""))
 	}
 	log.Fatal(srv.ListenAndServe())
 }
