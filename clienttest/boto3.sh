@@ -28,7 +28,7 @@ boto3_run() {
 }
 
 boto3_suite() {
-	log "boto3 (python SDK: error codes, paginator, waiters, presign)"
+	log "boto3"
 	boto3_setup
 	local done=0 errlog="$TMP/boto3.err"
 	while IFS=$'\t' read -r status msg; do

@@ -23,8 +23,13 @@ aws_setup() {
 
 # aws_run invokes the aws cli in a throwaway container on the test network.
 # AWS_AKID/AWS_SECRET/AWS_REGION may be overridden per call (scope and region
-# tests); they default to the full-scope key and us-east-1.
+# tests); they default to the full-scope key and us-east-1. AWS_ENDPOINT
+# targets a non-default server; an https endpoint mounts the CA and trusts it.
 aws_run() {
+	local ep="${AWS_ENDPOINT:-$ENDPOINT}" extra=()
+	case "$ep" in
+		https://*) extra+=(-e AWS_CA_BUNDLE=/ca/ca.crt -v "$CA_CERT":/ca/ca.crt:ro) ;;
+	esac
 	podman run --rm --network "$NET" \
 		-e AWS_ACCESS_KEY_ID="${AWS_AKID:-$AKID}" \
 		-e AWS_SECRET_ACCESS_KEY="${AWS_SECRET:-$SECRET}" \
@@ -32,7 +37,8 @@ aws_run() {
 		-e AWS_CONFIG_FILE=/aws/config \
 		-v "$AWSCFG":/aws:ro \
 		-v "$WORK":/work \
-		"$AWSCLI_IMG" --endpoint-url "$ENDPOINT" "$@"
+		${extra[@]+"${extra[@]}"} \
+		"$AWSCLI_IMG" --endpoint-url "$ep" "$@"
 }
 
 # --- buckets: create/list ---
@@ -233,13 +239,8 @@ aws_authn() {
 	err="$(aws_run --no-sign-request s3 cp /work/hello.txt "s3://testbucket/anon.txt" 2>&1 || true)"
 	assert_contains "$err" "AccessDenied" "unsigned write is rejected"
 
-	# INTENTIONAL DIVERGENCE: this server has no region configured, so we verify
-	# with the client's scope region and accept any. Real S3 rejects a region
-	# mismatch with AuthorizationHeaderMalformed (400). Enforcement kicks in only
-	# once an operator sets a region (covered by the Go tests); until then we
-	# stay region-agnostic on purpose.
 	if AWS_REGION=eu-central-1 aws_run s3 ls "s3://testbucket/" >/dev/null 2>&1; then
-		diverge "eu-central-1 client accepted against region-agnostic server (real S3 rejects: AuthorizationHeaderMalformed)"
+		ok "eu-central-1 client accepted against region-agnostic server"
 	else
 		fail "cross-region client rejected (region enforcement crept in without config?)"
 	fi
@@ -330,6 +331,49 @@ aws_teardown() {
 	assert_eq "${out:-}" "" "buckets removed after rb --force"
 }
 
+# --- region enforcement: a server with a configured region rejects a
+#     mismatched SigV4 scope, the same AuthorizationHeaderMalformed real S3
+#     gives. The complement of the default server's intentional divergence. ---
+aws_enforced_suite() {
+	log "region enforcement ($ENFORCED_ENDPOINT, server region=$ENFORCED_REGION)"
+	aws_setup
+	echo "enforced hello" >"$WORK/enf.txt"
+	# a client signing the configured region is accepted
+	if AWS_ENDPOINT="$ENFORCED_ENDPOINT" AWS_REGION="$ENFORCED_REGION" \
+		aws_run s3 mb "s3://testbucket" >/dev/null 2>&1; then
+		ok "matching region is accepted by the enforcing server"
+	else
+		fail "matching region rejected by the enforcing server"
+	fi
+	AWS_ENDPOINT="$ENFORCED_ENDPOINT" AWS_REGION="$ENFORCED_REGION" \
+		aws_run s3 cp /work/enf.txt "s3://testbucket/enf.txt" >/dev/null 2>&1
+	# a client signing a different region is rejected (400)
+	err="$(AWS_ENDPOINT="$ENFORCED_ENDPOINT" AWS_REGION=eu-central-1 \
+		aws_run s3 ls "s3://testbucket/" 2>&1 || true)"
+	assert_contains "$err" "AuthorizationHeaderMalformed" "mismatched region is rejected on the enforcing server"
+}
+
+# --- TLS: the object lifecycle over CA-trusted HTTPS, exercising the cert path
+#     end to end through botocore's TLS stack ---
+aws_tls_suite() {
+	log "TLS round-trip ($TLS_ENDPOINT, aws cli, CA-trusted)"
+	aws_setup
+	echo "secure hello" >"$WORK/tls.txt"
+	if AWS_ENDPOINT="$TLS_ENDPOINT" aws_run s3 mb "s3://testbucket" >/dev/null 2>&1; then
+		ok "bucket created over CA-trusted HTTPS"
+	else
+		fail "HTTPS bucket create failed (CA trust or cert SAN?)"
+	fi
+	AWS_ENDPOINT="$TLS_ENDPOINT" aws_run s3 cp /work/tls.txt "s3://testbucket/tls.txt" >/dev/null 2>&1
+	AWS_ENDPOINT="$TLS_ENDPOINT" aws_run s3 cp "s3://testbucket/tls.txt" /work/tls.out >/dev/null 2>&1
+	assert_eq "$(cat "$WORK/tls.out")" "secure hello" "object round-trips over HTTPS"
+	# trust is genuinely enforced: a client with neither -k nor the CA refuses
+	# the self-signed cert, so the handshake fails before any HTTP status
+	code="$(podman run --rm --network "$NET" "$CURL_IMG" \
+		-s -o /dev/null -w '%{http_code}' "$TLS_ENDPOINT/" 2>/dev/null || true)"
+	assert_eq "${code:-000}" "000" "HTTPS without the CA is refused (untrusted cert)"
+}
+
 aws_suite() {
 	log "aws cli suite"
 	aws_setup
@@ -351,5 +395,7 @@ aws_suite() {
 # false case still returns 0 and does not trip `set -e` in the sourcing script)
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 	aws_suite
+	aws_enforced_suite
+	aws_tls_suite
 	summary
 fi

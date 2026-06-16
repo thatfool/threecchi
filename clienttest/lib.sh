@@ -11,9 +11,26 @@ WORK="$TMP/work"     # bind-mounted into client containers as /work, shared fixt
 # <bucket>.<HOSTNAME> network alias on the server container.
 NET="threecchi-clienttest"
 IMG="threecchi:clienttest"
-SERVER="threecchi-server"
-VOL="threecchi-clienttest-data"
-HOSTNAME_CFG="s3.local"
+
+# Several servers run side by side, each on its own data volume and hostname,
+# so a suite can target the scenario it needs. The default server (HTTP,
+# region-agnostic) runs the bulk of the suites; the others are focused.
+DEFAULT_HOST="s3.local"
+ENFORCED_HOST="enforced.local"   # rejects a mismatched SigV4 scope region
+TLS_HOST="tls.local"             # serves HTTPS with a self-signed CA
+ENFORCED_REGION="us-east-1"      # the region the enforcing server requires
+
+# The default server keeps the historical names so the existing suites and
+# helpers (which reference $SERVER/$VOL/$HOSTNAME_CFG) need no changes.
+SERVER="threecchi-default"
+VOL="threecchi-clienttest-default"
+HOSTNAME_CFG="$DEFAULT_HOST"
+
+# Canonical set of servers bring_up starts. tear_down derives each container
+# (threecchi-<name>) and volume (threecchi-clienttest-<name>) from this, so a
+# standalone down.sh removes every server even without run.sh's state.
+SERVERS=(default enforced tls)
+
 # Every addressable bucket needs a DNS alias (no wildcard DNS). "nobucket" is
 # aliased but never created, so it is reachable and returns NoSuchBucket —
 # the only way to test that response under virtual-hosted addressing.
@@ -23,8 +40,14 @@ BUCKETS=(testbucket copytarget nobucket)
 AKID="threecchitestkeyid"
 SECRET="threecchitestsecretkey0123456789"
 
-# server endpoint on the test network, shared by every client suite
-ENDPOINT="http://$HOSTNAME_CFG:9000"
+# server endpoints on the test network. ENDPOINT is the default server every
+# existing suite targets; the scenario suites use the others.
+ENDPOINT="http://$DEFAULT_HOST:9000"
+ENFORCED_ENDPOINT="http://$ENFORCED_HOST:9000"
+TLS_ENDPOINT="https://$TLS_HOST:9000"
+# CA certificate extracted from the TLS server, mounted into clients so they
+# trust its self-signed leaf instead of skipping verification.
+CA_CERT="$TMP/ca.crt"
 # minimal image for the client-agnostic readiness probe
 CURL_IMG="docker.io/curlimages/curl:latest"
 # alpine for small chores in the data volume (creating a bucket dir, staging a
@@ -94,9 +117,12 @@ preflight() {
 	podman info >/dev/null 2>&1 || die "podman not ready (try: podman machine start)"
 }
 
+# server_aliases <host> echoes the --network-alias flags for a server: the host
+# itself plus a <bucket>.<host> alias for every bucket (virtual-hosted style).
 server_aliases() {
-	local a=(--network-alias "$HOSTNAME_CFG")
-	for b in "${BUCKETS[@]}"; do a+=(--network-alias "$b.$HOSTNAME_CFG"); done
+	local host="$1"
+	local a=(--network-alias "$host")
+	for b in "${BUCKETS[@]}"; do a+=(--network-alias "$b.$host"); done
 	printf '%s\n' "${a[@]}"
 }
 
@@ -140,42 +166,71 @@ sha256() {
 curl_code() { podman run --rm --network "$NET" "$CURL_IMG" -s -o /dev/null -w '%{http_code}' "$1"; }
 curl_body() { podman run --rm --network "$NET" "$CURL_IMG" -s "$1"; }
 
+# start_server <name> <host> <region|-> [extra server args...]
+# Brings up one threecchi server on its own data volume and hostname, with
+# network aliases for the host and every bucket. region "-" leaves it
+# region-agnostic; a value is enforced. Extra args go to the binary (e.g.
+# -tls). <name> must be in SERVERS so tear_down removes it.
+start_server() {
+	local name="$1" host="$2" region="$3"; shift 3
+	local cname="threecchi-$name" vol="threecchi-clienttest-$name"
+	podman rm -f "$cname" >/dev/null 2>&1 || true
+	podman volume exists "$vol" || podman volume create "$vol" >/dev/null
+	podman run --rm -v "$vol":/data "$IMG" config set hostname "$host" >/dev/null
+	[ "$region" != "-" ] && podman run --rm -v "$vol":/data "$IMG" config set region "$region" >/dev/null
+	podman run --rm -v "$vol":/data "$IMG" key add \
+		-id "$AKID" -secret "$SECRET" -read '.*' -write '.*' >/dev/null 2>&1 || true
+	mapfile -t aliases < <(server_aliases "$host")
+	podman run -d --name "$cname" --network "$NET" "${aliases[@]}" \
+		-v "$vol":/data "$IMG" -listen :9000 "$@" >/dev/null
+}
+
+# wait_for <endpoint> blocks until the server answers any HTTP status (a 403
+# from this unauthenticated probe counts). https endpoints are probed with -k:
+# readiness only needs the port live, not a trusted cert.
+wait_for() {
+	local ep="$1" k=""
+	case "$ep" in https://*) k="-k" ;; esac
+	for _ in $(seq 1 30); do
+		code="$(podman run --rm --network "$NET" "$CURL_IMG" \
+			$k -s -o /dev/null -w '%{http_code}' "$ep/" 2>/dev/null || true)"
+		if [ -n "$code" ] && [ "$code" != "000" ]; then ok "server up at $ep (HTTP $code)"; return; fi
+		sleep 1
+	done
+	die "server at $ep did not become ready"
+}
+
 bring_up() {
 	preflight
 	log "building image $IMG"
 	podman build -q -t "$IMG" "$ROOT/.." >/dev/null
 
 	podman network exists "$NET" || podman network create "$NET" >/dev/null
-	podman volume exists "$VOL" || podman volume create "$VOL" >/dev/null
-
-	log "provisioning hostname and api key"
-	podman run --rm -v "$VOL":/data "$IMG" config set hostname "$HOSTNAME_CFG" >/dev/null
-	provision_key "$AKID" "$SECRET" '.*' '.*'
-
 	mkdir -p "$WORK"
 
-	log "starting server container"
-	podman rm -f "$SERVER" >/dev/null 2>&1 || true
-	mapfile -t aliases < <(server_aliases)
-	podman run -d --name "$SERVER" --network "$NET" "${aliases[@]}" \
-		-v "$VOL":/data "$IMG" -listen :9000 >/dev/null
+	log "starting servers"
+	start_server default  "$DEFAULT_HOST"  -                     # HTTP, region-agnostic
+	start_server enforced "$ENFORCED_HOST" "$ENFORCED_REGION"    # rejects mismatched region
+	start_server tls      "$TLS_HOST"      -            -tls     # HTTPS, self-signed CA
 
-	# client-agnostic readiness probe: any HTTP status (the 403 from this
-	# unauthenticated probe included) means the server is accepting requests
-	log "waiting for server"
-	for _ in $(seq 1 30); do
-		code="$(podman run --rm --network "$NET" "$CURL_IMG" \
-			-s -o /dev/null -w '%{http_code}' "$ENDPOINT/" 2>/dev/null || true)"
-		if [ -n "$code" ] && [ "$code" != "000" ]; then ok "server up (HTTP $code)"; return; fi
-		sleep 1
-	done
-	podman logs "$SERVER" >&2 || true
-	die "server did not become ready"
+	log "waiting for servers"
+	wait_for "$ENDPOINT"
+	wait_for "$ENFORCED_ENDPOINT"
+	wait_for "$TLS_ENDPOINT"
+
+	# the TLS server generates its CA on first boot; pull it out (scratch image
+	# has no shell, so read the volume through alpine) for clients to trust
+	log "extracting TLS CA certificate"
+	podman run $(platform_flag "$ALPINE_IMG") --rm -v "threecchi-clienttest-tls":/data "$ALPINE_IMG" \
+		cat /data/.threecchi/tls/ca.crt > "$CA_CERT"
+	[ -s "$CA_CERT" ] || die "failed to extract TLS CA certificate"
 }
 
 tear_down() {
 	log "tearing down"
-	podman rm -f "$SERVER" >/dev/null 2>&1 || true
-	podman volume rm "$VOL" >/dev/null 2>&1 || true
+	for n in "${SERVERS[@]}"; do
+		podman rm -f "threecchi-$n" >/dev/null 2>&1 || true
+		podman volume rm "threecchi-clienttest-$n" >/dev/null 2>&1 || true
+	done
 	podman network rm "$NET" >/dev/null 2>&1 || true
 }
