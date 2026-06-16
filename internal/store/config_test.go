@@ -53,3 +53,52 @@ func TestStoreAPIKeys(t *testing.T) {
 		t.Error("delete of missing key reported success")
 	}
 }
+
+// TestRegionAccessors: Region reports a default until set; EnforcedRegion stays
+// unset (so any client region is accepted) until an operator configures one.
+func TestRegionAccessors(t *testing.T) {
+	st, _ := newTestStore(t)
+
+	if got := st.Region(); got != DefaultRegion {
+		t.Errorf("Region unset = %q, want default %q", got, DefaultRegion)
+	}
+	if r, ok := st.EnforcedRegion(); ok {
+		t.Errorf("EnforcedRegion unset = (%q, %v), want (\"\", false)", r, ok)
+	}
+
+	if err := st.SetConfig("region", "eu-west-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Region(); got != "eu-west-1" {
+		t.Errorf("Region set = %q, want eu-west-1", got)
+	}
+	if r, ok := st.EnforcedRegion(); !ok || r != "eu-west-1" {
+		t.Errorf("EnforcedRegion set = (%q, %v), want (eu-west-1, true)", r, ok)
+	}
+
+	// an explicit empty value is treated as unset, not as enforcing ""
+	if err := st.SetConfig("region", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Region(); got != DefaultRegion {
+		t.Errorf("Region after empty = %q, want default", got)
+	}
+	if r, ok := st.EnforcedRegion(); ok {
+		t.Errorf("EnforcedRegion after empty = (%q, %v), want unset", r, ok)
+	}
+}
+
+// TestHostname: empty until configured, then reports the stored value.
+func TestHostname(t *testing.T) {
+	st, _ := newTestStore(t)
+
+	if got := st.Hostname(); got != "" {
+		t.Errorf("Hostname unset = %q, want empty", got)
+	}
+	if err := st.SetConfig("hostname", "s3.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Hostname(); got != "s3.example.com" {
+		t.Errorf("Hostname set = %q, want s3.example.com", got)
+	}
+}
