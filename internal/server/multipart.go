@@ -121,8 +121,12 @@ func (s *server) createMultipartUpload(w http.ResponseWriter, r *http.Request, b
 	if !ok {
 		return
 	}
+	tags, ok := s.parseTaggingHeader(w, r)
+	if !ok {
+		return
+	}
 	id := strings.ToLower(rand.Text())
-	if err := s.st.CreateUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta, sse); err != nil {
+	if err := s.st.CreateUpload(id, bucket, key, r.Header.Get("Content-Type"), userMeta, sse, tags); err != nil {
 		s.error(w, r, http.StatusInternalServerError, "InternalError", "could not initiate upload")
 		return
 	}
@@ -380,7 +384,7 @@ func (s *server) completeMultipartUpload(w http.ResponseWriter, r *http.Request,
 
 	sum := md5.Sum(digests)
 	finalETag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sum[:]), len(req.Parts))
-	meta := store.ObjectMeta{Etag: finalETag, ContentType: up.ContentType, UserMeta: up.UserMeta, SSE: up.SSE}
+	meta := store.ObjectMeta{Etag: finalETag, ContentType: up.ContentType, UserMeta: up.UserMeta, SSE: up.SSE, Tags: up.Tags}
 	// honor conditional writes on completion (e.g. If-None-Match:* locking)
 	if !s.commitObject(w, r, bucket, key, tmp.Name(), r.Header.Get("If-None-Match"), r.Header.Get("If-Match"), meta) {
 		return

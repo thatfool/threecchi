@@ -73,7 +73,7 @@ func TestSweepOrphanUploads(t *testing.T) {
 	uploads := filepath.Join(dir, ".threecchi", "uploads")
 
 	// a live upload: row + directory
-	if err := st.CreateUpload("LIVE", "test-bucket", "k", "", "", ""); err != nil {
+	if err := st.CreateUpload("LIVE", "test-bucket", "k", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(uploads, "LIVE"), 0o755); err != nil {

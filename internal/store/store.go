@@ -29,6 +29,7 @@ type ObjectMeta struct {
 	ContentType string
 	UserMeta    string // JSON-encoded x-amz-meta-* map, phase 4d
 	SSE         string // requested x-amz-server-side-encryption; only set in -fake-sse mode (we never encrypt)
+	Tags        string // JSON-encoded object tag map; cache-fragile like UserMeta
 }
 
 // cacheSchema holds rows that Reconcile can regenerate from the filesystem.
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS objects (
 	content_type  TEXT    NOT NULL DEFAULT '',
 	user_meta     TEXT    NOT NULL DEFAULT '',
 	sse_algorithm TEXT    NOT NULL DEFAULT '',
+	tags          TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (bucket, key)
 );
 CREATE TABLE IF NOT EXISTS uploads (
@@ -51,7 +53,8 @@ CREATE TABLE IF NOT EXISTS uploads (
 	initiated     INTEGER NOT NULL,
 	content_type  TEXT    NOT NULL DEFAULT '',
 	user_meta     TEXT    NOT NULL DEFAULT '',
-	sse_algorithm TEXT    NOT NULL DEFAULT ''
+	sse_algorithm TEXT    NOT NULL DEFAULT '',
+	tags          TEXT    NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS upload_parts (
 	upload_id   TEXT    NOT NULL,
@@ -107,6 +110,8 @@ func Open(data string) (*Store, error) {
 	for _, c := range []struct{ table, column string }{
 		{"objects", "sse_algorithm"},
 		{"uploads", "sse_algorithm"},
+		{"objects", "tags"},
+		{"uploads", "tags"},
 	} {
 		if err := addColumnIfMissing(db, c.table, c.column, "TEXT NOT NULL DEFAULT ''"); err != nil {
 			db.Close()
@@ -271,9 +276,9 @@ func (st *Store) Lookup(bucket, key string, size, mtime int64) (ObjectMeta, bool
 	var m ObjectMeta
 	var rowSize, rowMtime int64
 	err := st.db.QueryRow(
-		`SELECT size, mtime, etag, content_type, user_meta, sse_algorithm FROM objects WHERE bucket=? AND key=?`,
+		`SELECT size, mtime, etag, content_type, user_meta, sse_algorithm, tags FROM objects WHERE bucket=? AND key=?`,
 		bucket, key,
-	).Scan(&rowSize, &rowMtime, &m.Etag, &m.ContentType, &m.UserMeta, &m.SSE)
+	).Scan(&rowSize, &rowMtime, &m.Etag, &m.ContentType, &m.UserMeta, &m.SSE, &m.Tags)
 	if err != nil || rowSize != size || rowMtime != mtime {
 		return ObjectMeta{}, false
 	}
@@ -282,13 +287,13 @@ func (st *Store) Lookup(bucket, key string, size, mtime int64) (ObjectMeta, bool
 
 func (st *Store) Upsert(bucket, key string, size, mtime int64, m ObjectMeta) {
 	_, err := st.db.Exec(`
-		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta, sse_algorithm)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO objects (bucket, key, size, mtime, etag, content_type, user_meta, sse_algorithm, tags)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (bucket, key) DO UPDATE SET
 			size=excluded.size, mtime=excluded.mtime, etag=excluded.etag,
 			content_type=excluded.content_type, user_meta=excluded.user_meta,
-			sse_algorithm=excluded.sse_algorithm`,
-		bucket, key, size, mtime, m.Etag, m.ContentType, m.UserMeta, m.SSE)
+			sse_algorithm=excluded.sse_algorithm, tags=excluded.tags`,
+		bucket, key, size, mtime, m.Etag, m.ContentType, m.UserMeta, m.SSE, m.Tags)
 	if err != nil {
 		log.Printf("store: upsert %s/%s: %v", bucket, key, err)
 	}

@@ -42,6 +42,10 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
 		return
 	}
+	tags, ok := s.parseTaggingHeader(w, r)
+	if !ok {
+		return
+	}
 
 	if strings.HasSuffix(key, "/") {
 		s.putDirectoryMarker(w, r, bucket, key, body, ifNoneMatch, ifMatch)
@@ -54,7 +58,7 @@ func (s *server) putObject(w http.ResponseWriter, r *http.Request, bucket, key s
 	}
 	defer os.Remove(tmp) // no-op after successful rename
 
-	meta := store.ObjectMeta{Etag: etag, ContentType: r.Header.Get("Content-Type"), UserMeta: userMeta, SSE: sse}
+	meta := store.ObjectMeta{Etag: etag, ContentType: r.Header.Get("Content-Type"), UserMeta: userMeta, SSE: sse, Tags: tags}
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return
 	}

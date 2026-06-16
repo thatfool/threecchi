@@ -36,8 +36,8 @@ while being relatively easy to use:
   within buckets. For testing and development purposes, authentication can
   also be disabled entirely (anonymous mode).
 
-- **Broad S3 surface,** including multipart, copy, batch delete, presigned URLs,
-  path style and virtual host based addressing, and checksums.
+- **Broad S3 surface,** including multipart, copy, batch delete, object tagging,
+  presigned URLs, path style and virtual host based addressing, and checksums.
 
 - **Conditional requests,** including atomic write semantics usable for
   locking. The client test suite demonstrates this with OpenTofu's S3 backend.

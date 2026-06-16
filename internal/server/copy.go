@@ -60,6 +60,17 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
 		return
 	}
+	tagDirective := r.Header.Get("X-Amz-Tagging-Directive")
+	switch tagDirective {
+	case "", "COPY", "REPLACE":
+	default:
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument", "invalid x-amz-tagging-directive")
+		return
+	}
+	reqTags, ok := s.parseTaggingHeader(w, r)
+	if !ok {
+		return
+	}
 	sse, ok := s.checkSSE(w, r)
 	if !ok {
 		return
@@ -125,13 +136,20 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	defer os.Remove(tmp)
 
 	meta := store.ObjectMeta{Etag: etag, SSE: sse}
+	srcMeta, srcFresh := s.st.Lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano())
 	if directive == "REPLACE" {
 		meta.ContentType = r.Header.Get("Content-Type")
 		meta.UserMeta = reqUserMeta
-	} else if src, ok := s.st.Lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano()); ok {
+	} else if srcFresh {
 		// COPY: inherit the source's stored metadata when fresh
-		meta.ContentType = src.ContentType
-		meta.UserMeta = src.UserMeta
+		meta.ContentType = srcMeta.ContentType
+		meta.UserMeta = srcMeta.UserMeta
+	}
+	// tags follow their own directive, independent of the metadata directive
+	if tagDirective == "REPLACE" {
+		meta.Tags = reqTags
+	} else if srcFresh {
+		meta.Tags = srcMeta.Tags
 	}
 	if !s.commitObject(w, r, bucket, key, tmp, ifNoneMatch, ifMatch, meta) {
 		return

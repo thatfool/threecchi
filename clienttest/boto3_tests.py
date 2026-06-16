@@ -142,9 +142,10 @@ hc = s3.head_object(Bucket=BUCKET, Key="copy.bin")
 out(hc.get("ContentType") == "application/json" and hc.get("Metadata", {}).get("origin") == "src",
     f"COPY inherits source metadata (ct={hc.get('ContentType')}, meta={hc.get('Metadata')})")
 
-# multipart upload preserves the content-type and metadata set at create time
+# multipart upload preserves the content-type, metadata, and tags set at create time
 mp = s3.create_multipart_upload(
-    Bucket=BUCKET, Key="mp.bin", ContentType="text/csv", Metadata={"phase": "mp"})
+    Bucket=BUCKET, Key="mp.bin", ContentType="text/csv", Metadata={"phase": "mp"},
+    Tagging="env=prod")
 part = s3.upload_part(
     Bucket=BUCKET, Key="mp.bin", UploadId=mp["UploadId"], PartNumber=1, Body=b"multipart body")
 s3.complete_multipart_upload(
@@ -153,6 +154,24 @@ s3.complete_multipart_upload(
 hm = s3.head_object(Bucket=BUCKET, Key="mp.bin")
 out(hm.get("ContentType") == "text/csv" and hm.get("Metadata", {}).get("phase") == "mp",
     f"multipart preserves create-time metadata (ct={hm.get('ContentType')}, meta={hm.get('Metadata')})")
+mtag = {t["Key"]: t["Value"] for t in
+        s3.get_object_tagging(Bucket=BUCKET, Key="mp.bin")["TagSet"]}
+out(mtag == {"env": "prod"}, f"multipart preserves create-time tags (got {mtag})")
+
+# object tagging: set at creation via header, then put/get/delete the tag set
+s3.put_object(Bucket=BUCKET, Key="tagged.txt", Body=b"x",
+              Tagging="env=prod&team=core")
+tg = {t["Key"]: t["Value"] for t in
+      s3.get_object_tagging(Bucket=BUCKET, Key="tagged.txt")["TagSet"]}
+out(tg == {"env": "prod", "team": "core"}, f"create-time tags round-trip (got {tg})")
+s3.put_object_tagging(Bucket=BUCKET, Key="tagged.txt",
+                      Tagging={"TagSet": [{"Key": "env", "Value": "dev"}]})
+tg = {t["Key"]: t["Value"] for t in
+      s3.get_object_tagging(Bucket=BUCKET, Key="tagged.txt")["TagSet"]}
+out(tg == {"env": "dev"}, f"put_object_tagging replaces the set (got {tg})")
+s3.delete_object_tagging(Bucket=BUCKET, Key="tagged.txt")
+tg = s3.get_object_tagging(Bucket=BUCKET, Key="tagged.txt")["TagSet"]
+out(tg == [], f"delete_object_tagging clears the set (got {tg})")
 
 # batch delete: quiet mode suppresses the Deleted list; a bad key errors per-key
 for k in ("q1", "q2"):
