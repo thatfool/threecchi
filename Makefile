@@ -1,7 +1,7 @@
 # threecchi developer tasks. Unit tests run with plain `go test`; the
 # clienttest targets drive real clients through podman (phase 8).
 
-.PHONY: test race vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-boto3 clienttest-up clienttest-down
+.PHONY: test race vet build clienttest clienttest-aws clienttest-tofu clienttest-rclone clienttest-boto3 clienttest-curl clienttest-up clienttest-down
 
 test:
 	go test ./...
@@ -49,6 +49,12 @@ clienttest-rclone:
 clienttest-boto3:
 	@./clienttest/up.sh
 	-@./clienttest/boto3.sh
+	@./clienttest/down.sh
+
+# Run only the curl (raw HTTP) suite
+clienttest-curl:
+	@./clienttest/up.sh
+	-@./clienttest/curl.sh
 	@./clienttest/down.sh
 
 # Bring the harness up and leave it running for manual exploration.

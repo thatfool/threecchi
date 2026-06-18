@@ -8,6 +8,7 @@ source "$here/aws.sh"
 source "$here/tofu.sh"
 source "$here/rclone.sh"
 source "$here/boto3.sh"
+source "$here/curl.sh"
 
 trap tear_down EXIT
 bring_up
@@ -16,6 +17,7 @@ aws_suite
 tofu_suite
 rclone_suite
 boto3_suite
+curl_suite
 # focused scenarios on the dedicated servers
 aws_enforced_suite   # region mismatch rejected once a region is configured
 aws_tls_suite        # botocore over CA-trusted HTTPS

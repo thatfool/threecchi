@@ -59,9 +59,27 @@ Or on the host:
     make build
     ./threecchi -data /path/to/data
 
-Verify:
+Verify it works with curl, which signs requests with `--aws-sigv4`. First add an
+API key (see Configuration below for details):
 
-    $ curl -i http://localhost:9000/some-bucket/some-key
+    ./threecchi key add -data /path/to/data -id local -secret localsecret -read '.*' -write '.*'
+    export AKID=local SECRET=localsecret
+
+Create a bucket, upload a file, and read it back:
+
+    echo "hello threecchi" > hello.txt
+    curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
+        -X PUT http://localhost:9000/my-bucket
+    curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
+        -T hello.txt http://localhost:9000/my-bucket/hello.txt
+    curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
+        http://localhost:9000/my-bucket/hello.txt
+
+Upload an object with `public-read` and it can be fetched without credentials:
+
+    curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
+        -H "x-amz-acl: public-read" -T hello.txt http://localhost:9000/my-bucket/public.txt
+    curl http://localhost:9000/my-bucket/public.txt
 
 
 Flags
