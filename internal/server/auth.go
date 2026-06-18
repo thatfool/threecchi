@@ -34,6 +34,11 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 	if s.anonymous {
 		return r, true
 	}
+	// Browser-based POST uploads carry their signature in the form body, so
+	// they authenticate after the form is parsed, in postObject.
+	if isBrowserUpload(r) {
+		return r, true
+	}
 	var key store.APIKey
 	var cv *awschunked.ChunkVerifier
 	var code, msg string

@@ -36,11 +36,11 @@ while being relatively easy to use:
   within buckets. For testing and development purposes, authentication can
   also be disabled entirely (anonymous mode).
 
-- **Broad S3 surface,** including multipart, copy, batch delete, object tagging,
-  presigned URLs, path style and virtual host based addressing, and checksums.
-
-- **Conditional requests,** including atomic write semantics usable for
-  locking. The client test suite demonstrates this with OpenTofu's S3 backend.
+- **Broad S3 surface.** Threecchi is small, but covers the features that
+  clients commonly need: multipart, copy, batch delete, object tagging,
+  presigned URLs, browser-based POST uploads, path style and virtual host
+  based addressing, checksums, and conditionals including atomic write
+  semantics suitable for locking.
 
 - **Tested against real clients.** Test suites exercise common clients including
   the AWS CLI, boto3, and rclone.

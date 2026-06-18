@@ -39,6 +39,10 @@ type deleteResult struct {
 }
 
 func (s *server) bucketPost(w http.ResponseWriter, r *http.Request, bucket string) {
+	if isBrowserUpload(r) {
+		s.postObject(w, r, bucket)
+		return
+	}
 	if !s.guardQuery(w, r, map[string]bool{"delete": true}) {
 		return
 	}
@@ -46,7 +50,7 @@ func (s *server) bucketPost(w http.ResponseWriter, r *http.Request, bucket strin
 		s.deleteObjects(w, r, bucket)
 		return
 	}
-	s.notImplemented(w, r) // bare bucket POST is form upload, not in scope
+	s.notImplemented(w, r)
 }
 
 func (s *server) deleteObjects(w http.ResponseWriter, r *http.Request, bucket string) {

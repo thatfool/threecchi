@@ -105,6 +105,31 @@ try:
 except Exception as e:
     out(False, f"presigned PUT failed: {e}")
 
+# presigned POST: browser-style multipart upload against a signed policy
+post = s3.generate_presigned_post(
+    BUCKET, "uploads/${filename}",
+    Fields={"success_action_status": "201"},
+    Conditions=[["starts-with", "$key", "uploads/"], {"success_action_status": "201"}],
+    ExpiresIn=120)
+try:
+    boundary = "----threecchipost"
+    parts = []
+    for name, value in post["fields"].items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n')
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="post.txt"\r\n\r\n')
+    head = "".join(parts).encode() + b"via presigned post"
+    payload = head + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        post["url"], data=payload, method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    resp = urllib.request.urlopen(req, timeout=10)
+    stored = s3.get_object(Bucket=BUCKET, Key="uploads/post.txt")["Body"].read()
+    out(resp.status == 201 and stored == b"via presigned post",
+        f"presigned POST stores the object (status {resp.status})")
+except Exception as e:
+    out(False, f"presigned POST failed: {e}")
+
 # conditional GET: assert on status, since ServeContent returns a bare 304/412
 etag = s3.head_object(Bucket=BUCKET, Key="hello.txt")["ETag"]
 try:
