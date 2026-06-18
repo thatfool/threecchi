@@ -10,7 +10,7 @@ func TestUploadInfoRoundTrip(t *testing.T) {
 	st, _ := newTestStore(t)
 
 	if err := st.CreateUpload("UP1", "test-bucket", "dir/obj", "text/plain",
-		`{"x-amz-meta-a":"1"}`, "AES256", `{"env":"prod"}`); err != nil {
+		`{"x-amz-meta-a":"1"}`, "AES256", `{"env":"prod"}`, "public-read"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -19,7 +19,8 @@ func TestUploadInfoRoundTrip(t *testing.T) {
 		t.Fatal("UploadInfo missed a freshly created upload")
 	}
 	if u.Bucket != "test-bucket" || u.Key != "dir/obj" || u.ContentType != "text/plain" ||
-		u.UserMeta != `{"x-amz-meta-a":"1"}` || u.SSE != "AES256" || u.Tags != `{"env":"prod"}` {
+		u.UserMeta != `{"x-amz-meta-a":"1"}` || u.SSE != "AES256" || u.Tags != `{"env":"prod"}` ||
+		u.ACL != "public-read" {
 		t.Errorf("UploadInfo round-trip = %+v", u)
 	}
 	if u.Initiated.IsZero() {
@@ -36,7 +37,7 @@ func TestListUploadRows(t *testing.T) {
 		{"A", "test-bucket", "alpha"},
 		{"OTHER", "other-bucket", "x"},
 	} {
-		if err := st.CreateUpload(u.id, u.bucket, u.key, "", "", "", ""); err != nil {
+		if err := st.CreateUpload(u.id, u.bucket, u.key, "", "", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -58,7 +59,7 @@ func TestListUploadRows(t *testing.T) {
 // order, and PartsMap keys them for lookup.
 func TestListPartRows(t *testing.T) {
 	st, _ := newTestStore(t)
-	if err := st.CreateUpload("UP", "test-bucket", "k", "", "", "", ""); err != nil {
+	if err := st.CreateUpload("UP", "test-bucket", "k", "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -87,7 +88,7 @@ func TestListPartRows(t *testing.T) {
 // TestDeleteUpload removes the upload and all its parts.
 func TestDeleteUpload(t *testing.T) {
 	st, _ := newTestStore(t)
-	if err := st.CreateUpload("UP", "test-bucket", "k", "", "", "", ""); err != nil {
+	if err := st.CreateUpload("UP", "test-bucket", "k", "", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	st.PutPart("UP", 1, `"e1"`, 10)

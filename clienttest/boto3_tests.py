@@ -130,6 +130,27 @@ try:
 except Exception as e:
     out(False, f"presigned POST failed: {e}")
 
+# object ACLs: public-read serves an object to an unsigned GET; private does not
+obj_url = os.environ["ENDPOINT"].rstrip("/") + "/" + BUCKET + "/"
+s3.put_object(Bucket=BUCKET, Key="public.txt", Body=b"anyone can read", ACL="public-read")
+s3.put_object(Bucket=BUCKET, Key="secret.txt", Body=b"keep out")
+try:
+    data = urllib.request.urlopen(obj_url + "public.txt", timeout=10).read()
+    out(data == b"anyone can read", "public-read object is served to an unsigned GET")
+except Exception as e:
+    out(False, f"unsigned GET of public-read object failed: {e}")
+try:
+    urllib.request.urlopen(obj_url + "secret.txt", timeout=10)
+    out(False, "unsigned GET of a private object should be denied")
+except Exception as e:
+    out(getattr(e, "code", None) == 403,
+        f"unsigned GET of a private object -> 403 (got {getattr(e, 'code', e)})")
+acl = s3.get_object_acl(Bucket=BUCKET, Key="public.txt")
+public_grant = any(
+    g.get("Grantee", {}).get("URI", "").endswith("AllUsers") and g.get("Permission") == "READ"
+    for g in acl.get("Grants", []))
+out(public_grant, "get_object_acl reports the AllUsers READ grant on a public object")
+
 # conditional GET: assert on status, since ServeContent returns a bare 304/412
 etag = s3.head_object(Bucket=BUCKET, Key="hello.txt")["ETag"]
 try:

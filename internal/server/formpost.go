@@ -174,7 +174,13 @@ func (s *server) postObject(w http.ResponseWriter, r *http.Request, bucket strin
 		s.error(w, r, http.StatusBadRequest, "MetadataTooLarge", "user metadata exceeds the size limit")
 		return
 	}
-	meta := store.ObjectMeta{Etag: etag, ContentType: fields["content-type"], UserMeta: userMeta, SSE: sse}
+	acl, ok := cannedACL(fields["acl"])
+	if !ok {
+		s.error(w, r, http.StatusBadRequest, "InvalidArgument",
+			"unsupported acl; threecchi supports only private and public-read")
+		return
+	}
+	meta := store.ObjectMeta{Etag: etag, ContentType: fields["content-type"], UserMeta: userMeta, SSE: sse, ACL: acl}
 	if !s.commitObject(w, r, bucket, key, tmp, "", "", meta) {
 		return
 	}

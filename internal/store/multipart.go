@@ -17,6 +17,7 @@ type UploadRow struct {
 	UserMeta    string
 	SSE         string
 	Tags        string
+	ACL         string
 }
 
 // PartRow is one uploaded part's stored metadata.
@@ -26,10 +27,10 @@ type PartRow struct {
 	Size   int64
 }
 
-func (st *Store) CreateUpload(id, bucket, key, contentType, userMeta, sse, tags string) error {
+func (st *Store) CreateUpload(id, bucket, key, contentType, userMeta, sse, tags, acl string) error {
 	_, err := st.db.Exec(
-		`INSERT INTO uploads (upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, bucket, key, time.Now().UnixNano(), contentType, userMeta, sse, tags)
+		`INSERT INTO uploads (upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm, tags, acl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, bucket, key, time.Now().UnixNano(), contentType, userMeta, sse, tags, acl)
 	return err
 }
 
@@ -37,9 +38,9 @@ func (st *Store) UploadInfo(id string) (UploadRow, bool) {
 	var u UploadRow
 	var initiated int64
 	err := st.db.QueryRow(
-		`SELECT upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm, tags FROM uploads WHERE upload_id=?`,
+		`SELECT upload_id, bucket, key, initiated, content_type, user_meta, sse_algorithm, tags, acl FROM uploads WHERE upload_id=?`,
 		id,
-	).Scan(&u.ID, &u.Bucket, &u.Key, &initiated, &u.ContentType, &u.UserMeta, &u.SSE, &u.Tags)
+	).Scan(&u.ID, &u.Bucket, &u.Key, &initiated, &u.ContentType, &u.UserMeta, &u.SSE, &u.Tags, &u.ACL)
 	if err != nil {
 		return UploadRow{}, false
 	}

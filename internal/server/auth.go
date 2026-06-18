@@ -48,6 +48,12 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 	case r.URL.Query().Get("X-Amz-Algorithm") != "":
 		key, code, msg = s.verifyPresigned(r)
 	default:
+		// An unsigned GET/HEAD may still be served if the target object is
+		// public-read; let it through marked anonymous and defer the ACL check
+		// to the object handler. Any other unsigned request is refused here.
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			return markAnonRequest(r), true
+		}
 		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
 		return r, false
 	}

@@ -75,6 +75,11 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	if !ok {
 		return
 	}
+	// a copy never inherits the source ACL; it takes x-amz-acl or defaults private
+	acl, ok := s.parseCannedACL(w, r)
+	if !ok {
+		return
+	}
 
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	ifMatch := r.Header.Get("If-Match")
@@ -135,7 +140,7 @@ func (s *server) copyObject(w http.ResponseWriter, r *http.Request, bucket, key 
 	}
 	defer os.Remove(tmp)
 
-	meta := store.ObjectMeta{Etag: etag, SSE: sse}
+	meta := store.ObjectMeta{Etag: etag, SSE: sse, ACL: acl}
 	srcMeta, srcFresh := s.st.Lookup(srcBucket, srcKey, srcFi.Size(), srcFi.ModTime().UnixNano())
 	if directive == "REPLACE" {
 		meta.ContentType = r.Header.Get("Content-Type")

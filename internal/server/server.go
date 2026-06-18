@@ -98,6 +98,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bucket, key := s.resolveBucket(r)
+	// public-read exposes plain object GET/HEAD only; any other unsigned
+	// request (listing, bucket ops, object subresources) is refused.
+	if anonRequest(r) && (key == "" || hasObjectSubresource(r)) {
+		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
+		return
+	}
 	switch {
 	case bucket == "":
 		if r.Method == http.MethodGet {
@@ -187,6 +193,16 @@ func (s *server) object(w http.ResponseWriter, r *http.Request, bucket, key stri
 	}
 	if id := q.Get("uploadId"); id != "" {
 		s.multipartByID(w, r, bucket, key, id)
+		return
+	}
+
+	// object ACL (GetObjectAcl); PutObjectAcl is not implemented yet
+	if q.Has("acl") {
+		if r.Method == http.MethodGet {
+			s.getObjectACL(w, r, bucket, key)
+		} else {
+			s.notImplemented(w, r)
+		}
 		return
 	}
 
@@ -297,6 +313,12 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 		}
 	}
 
+	// an unsigned request is served only when the object is public-read
+	if anonRequest(r) && meta.ACL != aclPublicRead {
+		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
+		return
+	}
+
 	ct := meta.ContentType
 	if ct == "" {
 		if ct = mime.TypeByExtension(filepath.Ext(key)); ct == "" {
@@ -318,6 +340,11 @@ func (s *server) getObject(w http.ResponseWriter, r *http.Request, bucket, key s
 // getDirectoryMarker serves "key/" for any existing directory: an empty
 // body with the conventional directory content type.
 func (s *server) getDirectoryMarker(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	// directory markers carry no ACL, so they are never public-read
+	if anonRequest(r) {
+		s.error(w, r, http.StatusForbidden, "AccessDenied", "anonymous access is not allowed")
+		return
+	}
 	path := filepath.Join(s.data, bucket, filepath.FromSlash(strings.TrimSuffix(key, "/")))
 	fi, err := os.Stat(path)
 	if err != nil || !fi.IsDir() {
