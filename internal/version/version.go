@@ -2,7 +2,7 @@ package version
 
 const (
 	// Version is the release number reported by the server and CLI.
-	Version  = "0.3.2"
+	Version  = "0.3.3"
 	codename = "Katachi"
 )
 

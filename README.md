@@ -46,32 +46,47 @@ while being relatively easy to use:
   the AWS CLI, boto3, and rclone.
 
 
-Build and run
--------------
+Quick start
+-----------
 
-In a container:
+Run the container image and point it at a directory to serve. Top-level
+directories under it become buckets and their contents become objects, so it
+can also serve files you already have.
 
-    podman build -t threecchi .
-    podman run --rm -p 9000:9000 -v /path/to/data:/data threecchi
+Choose the directory to serve:
 
-Or on the host:
+    DATA=/path/to/data
 
-    make build
-    ./threecchi -data /path/to/data
+Add an API key with full access (pick your own ID and secret):
 
-Verify it works with curl, which signs requests with `--aws-sigv4`. First add an
-API key (see Configuration below for details):
+    podman run --rm -v ${DATA}:/data \
+        codeberg.org/snokatt/threecchi:latest \
+        key add -id local -secret localsecret -read '.*' -write '.*'
 
-    ./threecchi key add -data /path/to/data -id local -secret localsecret -read '.*' -write '.*'
+Start the server:
+
+    podman run --rm -p 9000:9000 -v ${DATA}:/data \
+        codeberg.org/snokatt/threecchi:latest
+
+Verify it works with curl, which signs requests with `--aws-sigv4`:
+
+Set key ID and secret, and create a file:
+
     export AKID=local SECRET=localsecret
-
-Create a bucket, upload a file, and read it back:
-
     echo "hello threecchi" > hello.txt
+
+Create a bucket:
+
     curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
         -X PUT http://localhost:9000/my-bucket
+
+Upload the file:
+
     curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
         -T hello.txt http://localhost:9000/my-bucket/hello.txt
+
+Download it again:
+
     curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
         http://localhost:9000/my-bucket/hello.txt
 
@@ -80,6 +95,33 @@ Upload an object with `public-read` and it can be fetched without credentials:
     curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$AKID:$SECRET" \
         -H "x-amz-acl: public-read" -T hello.txt http://localhost:9000/my-bucket/public.txt
     curl http://localhost:9000/my-bucket/public.txt
+
+
+Building
+--------
+
+**Build and run from source on the host:**
+
+The directory to serve:
+
+    DATA=/path/to/data
+
+Build:
+    make build
+
+Create an API key (user your own ID and secret):
+
+    ./threecchi key add -data ${DATA} -id local -secret localsecret -read '.*' -write '.*'
+
+Run the server:
+
+    ./threecchi -data ${DATA}
+
+**Build a container image locally:**
+
+    podman build -t threecchi .
+
+Use the image as described above in the Quick start section. 
 
 
 Flags
